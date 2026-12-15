@@ -1,0 +1,38 @@
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+app/build/
+*/build/
+captures/
+
+# Local SDK & machine paths
+local.properties
+
+# Android Studio / IntelliJ IDEA
+*.iml
+.idea/
+misc.xml
+deploymentTargetSelector.xml
+*.hprof
+
+# Built binaries
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Keystores & Secrets
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+.env
+.env.*
+key.properties
+google-services.json
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini

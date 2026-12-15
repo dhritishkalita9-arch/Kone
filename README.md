@@ -1,0 +1,148 @@
+<p align="center">
+  <img src="assets/icon.png" alt="Kone app icon" width="112" />
+</p>
+
+<h1 align="center">Kone</h1>
+
+<p align="center">
+  <strong>LibVLC playback power with a sharp Neo-Brutalist UI.</strong>
+</p>
+
+<p align="center">
+  A clean-room Android video, audio, and network stream player built from scratch in Kotlin and Jetpack Compose on top of VideoLAN's official <code>libvlc-all</code> SDK.
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/version-1.0.0-FFE600?style=flat-square&labelColor=000000" alt="Version 1.0.0" />
+  <img src="https://img.shields.io/badge/platform-Android%208.0%2B%20(API%2026--35)-2EFF9B?style=flat-square&labelColor=000000" alt="Android 8.0+" />
+  <img src="https://img.shields.io/badge/language-Kotlin%202.0-1E4DFF?style=flat-square&labelColor=000000" alt="Kotlin" />
+  <img src="https://img.shields.io/badge/license-GPL--3.0-FF5470?style=flat-square&labelColor=000000" alt="License GPL-3.0" />
+</p>
+
+---
+
+## Screenshots
+
+> **Placeholder — No screenshots committed yet.**
+> Add clean device screenshots to [`assets/screenshots/`](assets/screenshots/) (for example `library.png`, `player-hud.png`, `network.png`, and `settings.png`) and replace this notice with an image table. *(Tip: enable Do Not Disturb and use sample media before capturing screenshots for a public repo.)*
+
+<!--
+| Library | Player HUD |
+| :---: | :---: |
+| ![Library](assets/screenshots/library.png) | ![Player HUD](assets/screenshots/player-hud.png) |
+-->
+
+---
+
+## Features
+
+### Library & Series Organization
+- **Folder-First + Series Views:** Browse by storage folders (`MediaStore` + SAF file picker), auto-grouped **TV Series & Shows** (`SeriesGrouper` parses season/episode tags and orders episodes numerically even when mixed in `Download/`), or all videos.
+- **Continue Watching Carousel:** Tracks resume position, duration progress bar, resolution, and codec badge locally via Room.
+- **Folder Controls:** Respects `.nomedia` (toggleable), lets you hide/unhide folders, live-refreshes via `MediaStore` observer, and supports search + 5 sort modes (`A–Z`, `Recent`, `Longest`, `Largest`, `Most Files`).
+
+### Touch-First Video Player (`LibVLC 3.6.5`)
+- **Hold-for-2x with Slide Speed:** Long-press anywhere on the video canvas to jump to `2.0x` (configurable `1.5x–3.0x`) and slide horizontally to adjust speed smoothly.
+- **Speed Popover:** On-screen speed chip with `0.05x` step `-` / `+` buttons and quick presets (`0.75x`, `1.0x`, `1.25x`, `1.5x`, `2.0x`, range `0.25x–4.0x`).
+- **Smart Seek & Scaling:** Double-tap left/right to seek (`5s` / `10s` / `15s` / `30s` with tap-stacking), horizontal swipe scrub with live thumbnail preview, `-1F` / `+1F` frame-stepping while paused, pinch-to-zoom (`100%–400%`) + pan, and aspect modes (`FIT`, `FILL`, `16:9`, `4:3`, `1:1`, `ZOOM`).
+- **Edge Gestures & Lock:** Left-edge swipe for brightness (including software **Extra Dim** below `0%` for dark rooms); right-edge swipe for volume boost up to `200%`. Smart lock hides controls with a press-and-hold unlock badge.
+- **Playback Utilities:** Quick-skip button (`+30s` / `+60s` / `+85s` / `+90s`), seekbar chapter tick markers & chapter sheet, instant **A–B loop**, full-resolution screenshot capture (`Pictures/KONE`), lossless MP4 clip trim export via `MediaMuxer` (`Movies/KONE`), Picture-in-Picture (`PiP`), and background audio playback (`PlaybackService` + notification controls).
+
+### Subtitles, Audio & Memory
+- **Upgraded Subtitle Workflow:** Native detached LibVLC subtitle `TextureView` matched 1:1 to video aspect ratio (isolated from video zoom/crop distortion), external `.srt`/`.ass`/`.vtt`/etc. picker, single & dual subtitle Compose overlays with live vertical drag repositioning, millisecond sync controls, size presets, and optional OpenSubtitles REST v1 search/download (using your own free API key entered in Settings).
+- **Per-Folder Memory:** Automatically remembers playback speed, decoder (`AUTO`, `HW+`, `HW`, `SW`), aspect ratio, zoom, preferred audio/subtitle tracks, subtitle offset/scale/delay, and Voice Boost *per folder* in Room DB.
+- **Audio Tools:** One-tap **Voice Boost (Night Mode)** dialogue clarity EQ curve plus full LibVLC equalizer presets and audio delay sync (`±50ms` / `±100ms`).
+
+### Network & LAN Streaming
+- **LAN Auto-Discovery & Saved Bookmarks:** Discover network shares or save server bookmarks for **SMB**, **FTP**, **FTPS**, **FTPES**, **SFTP**, **WebDAV (HTTP/HTTPS)**, **HTTP/HTTPS**, **RTSP**, **RTMP**, and **UDP** streams, plus direct URL playback, interactive login prompt handling, SMBv1 legacy toggle, and configurable network caching (`500–5000ms`).
+
+### Neo-Brutalist UI & Tactile Feel
+- **Dual-Surface Theme:** Warm Off-White (`#F4F1EA`) Light Mode and AMOLED Pure Black (`#000000`) Dark Mode paired with an always-dark translucent player HUD.
+- **Tactile Feedback:** Solid black borders, hard offset drop shadows, press-down shadow collapse physics, haptic ticks, procedural PCM tactile UI sounds (`NeoSoundEngine`, toggleable in Settings), and adaptive `60Hz` / `120Hz` refresh rate selection.
+- **Supported Media Extensions:** `62` video, `53` audio, `24` subtitle, and `6` playlist extensions via `libvlc-all:3.6.5`.
+
+---
+
+## Download / Install
+
+> **No release yet — build from source below.**
+> Compiled APKs will be published on the GitHub **Releases** page once the first tagged release is created.
+
+---
+
+## Build from Source
+
+### Prerequisites
+- **JDK 21** (Temurin / OpenJDK 21 recommended for AGP `8.7.3` + Kotlin `2.0.21`)
+- **Android SDK** (`compileSdk = 35`, `minSdk = 26`)
+- Android Studio (Ladybug or newer) **or** Gradle CLI (wrapper included)
+
+### Steps
+1. **Clone the repository:**
+   ```bash
+   git clone https://github.com/dhritishkalita9-arch/Kone.git
+   cd Kone
+   ```
+2. **Ensure `local.properties` points to your Android SDK** *(created automatically by Android Studio, or create manually)*:
+   ```properties
+   sdk.dir=/path/to/your/Android/Sdk
+   ```
+3. **Build the debug APK:**
+   - **macOS / Linux:**
+     ```bash
+     ./gradlew assembleDebug
+     ```
+   - **Windows (PowerShell / CMD):**
+     ```bat
+     .\gradlew.bat assembleDebug
+     ```
+   The APK will be generated at `app/build/outputs/apk/debug/app-debug.apk`.
+4. **Run unit tests:**
+   ```bash
+   ./gradlew testDebugUnitTest
+   ```
+
+> **ABI note:** `app/build.gradle.kts` currently sets `abiFilters += listOf("arm64-v8a")` for 64-bit ARM phones (`arm64-v8a`). Remove or expand that filter in `app/build.gradle.kts` if you need 32-bit `armeabi-v7a` or emulator `x86_64` builds.
+
+---
+
+## Tech Stack
+
+| Layer | Libraries & Versions |
+|---|---|
+| Language & Async | Kotlin `2.0.21`, Kotlinx Coroutines `1.9.0`, Kotlinx Serialization `1.7.3` |
+| UI & Navigation | Jetpack Compose (BOM `2024.12.01`), Material 3, Navigation Compose `2.8.5` |
+| Media Engine | VideoLAN `org.videolan.android:libvlc-all:3.6.5`, AndroidX Media `1.7.0` |
+| Persistence | Room `2.6.1` (KSP `2.0.21-1.0.28`), DataStore Preferences `1.1.1` |
+| Networking | OkHttp `4.12.0` (OpenSubtitles REST v1) |
+| Build Tooling | Android Gradle Plugin `8.7.3`, Gradle `8.10.2`, Java 17 bytecode target |
+
+---
+
+## Roadmap / Known Issues
+
+- **Add README screenshots & first Release APK** (`TODO`: capture clean screenshots in `assets/screenshots/` and publish a signed v1.0.0 APK on GitHub Releases).
+- **Package ID cleanup** (`TODO`: rename internal `applicationId` / namespace from legacy `com.brutal.vlc` to a dedicated production ID before Play Store / F-Droid distribution).
+- **Release signing config** (`TODO`: `release` buildType currently uses Android's `debug` signing config for local sideloading; wire an external `keystore.properties` / CI signing flow before public store releases).
+- **Multi-ABI & tablet layouts:** Expand `abiFilters` if supporting older 32-bit devices or desktop Android emulators.
+
+---
+
+## Contributing
+
+Contributions, bug reports, and UI suggestions are welcome!
+1. Fork the repository.
+2. Create a feature branch (`git checkout -b feat/your-change`).
+3. Make your changes and run `./gradlew testDebugUnitTest assembleDebug`.
+4. Open a Pull Request describing what changed and how you tested it.
+
+---
+
+## Credits & License
+
+- **Playback Engine:** Powered by [LibVLC (`org.videolan.android:libvlc-all`)](https://code.videolan.org/videolan/libvlcjni) by [VideoLAN](https://www.videolan.org/), distributed under the **GNU Lesser General Public License v2.1 (`LGPL-2.1`)**.
+- **Inspired by:** [VLC for Android](https://code.videolan.org/videolan/vlc-android) (`GPL-2.0+` / `GPL-3.0+`).
+- **Subtitles Search (Optional):** Supports user-supplied keys for the [OpenSubtitles REST API v1](https://opensubtitles.stoplight.io/).
+- **License:** Kone is licensed under the **GNU General Public License v3.0 (`GPL-3.0`)** — see [LICENSE](LICENSE) for details.
+
+> **Disclaimer:** Kone is an independent project and is not affiliated with or endorsed by VideoLAN.

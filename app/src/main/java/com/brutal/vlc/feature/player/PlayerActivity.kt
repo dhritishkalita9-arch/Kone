@@ -1,0 +1,309 @@
+package com.brutal.vlc.feature.player
+
+import android.app.PendingIntent
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.drawable.Icon
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.util.Rational
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.annotation.RequiresApi
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.brutal.vlc.BrutalVlcApp
+import com.brutal.vlc.core.ui.enableAdaptiveHighRefreshRate
+import com.brutal.vlc.ui.theme.BrutalVlcTheme
+
+class PlayerActivity : ComponentActivity() {
+
+    private val viewModel: PlayerViewModel by viewModels {
+        val container = (application as BrutalVlcApp).container
+        PlayerViewModel.Factory(
+            appContext = applicationContext,
+            engine = container.playbackEngine,
+            watchHistoryDao = container.database.watchHistoryDao(),
+            folderPreferenceDao = container.database.folderPreferenceDao(),
+            openSubtitlesRepository = container.openSubtitlesRepository,
+            captureManager = container.mediaCaptureManager,
+            settingsRepository = container.settingsRepository,
+        )
+    }
+
+    private var isInPipMode by mutableStateOf(false)
+
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_PIP_CONTROL) return
+            when (intent.getIntExtra(EXTRA_PIP_TYPE, 0)) {
+                PIP_REWIND -> viewModel.engine.seekBy(-10_000L, fast = true)
+                PIP_PLAY_PAUSE -> viewModel.togglePlayPause()
+                PIP_FORWARD -> viewModel.engine.seekBy(10_000L, fast = true)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPipMode) {
+                setPictureInPictureParams(buildPipParams(viewModel.uiState.value.engine.isPlaying))
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableAdaptiveHighRefreshRate()
+        enableImmersiveMode()
+        ContextCompat.registerReceiver(
+            this,
+            pipReceiver,
+            IntentFilter(ACTION_PIP_CONTROL),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        handlePlaybackIntent(intent)
+
+        setContent {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+            LaunchedEffect(uiState.brightnessLevel) {
+                val lp = window.attributes
+                lp.screenBrightness = if (uiState.brightnessLevel <= 0f) {
+                    0.01f
+                } else {
+                    uiState.brightnessLevel.coerceIn(0.01f, 1.0f)
+                }
+                window.attributes = lp
+            }
+
+            LaunchedEffect(uiState.engine.isPlaying) {
+                if (uiState.engine.isPlaying) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPipMode) {
+                    runCatching { setPictureInPictureParams(buildPipParams(uiState.engine.isPlaying)) }
+                }
+            }
+
+            LaunchedEffect(uiState.isLandscapeLocked) {
+                requestedOrientation = if (uiState.isLandscapeLocked) {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                }
+            }
+
+            DisposableEffect(Unit) {
+                onDispose {
+                    viewModel.persistWatchProgress()
+                    if (!isChangingConfigurations && !uiState.audioOnlyMode) {
+                        viewModel.engine.pause()
+                    }
+                }
+            }
+
+            BrutalVlcTheme(darkTheme = true, hudMode = true) {
+                PlayerScreen(
+                    state = uiState,
+                    viewModel = viewModel,
+                    isInPipMode = isInPipMode,
+                    onBack = {
+                        viewModel.persistWatchProgress()
+                        viewModel.engine.stop()
+                        finish()
+                    },
+                    onEnterPip = { enterPipIfSupported() },
+                    onTakeScreenshot = { viewModel.takeFullResScreenshot() },
+                    onQuickTrim = { viewModel.openQuickTrimSheet() },
+                )
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(pipReceiver) }
+        super.onDestroy()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handlePlaybackIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        enableAdaptiveHighRefreshRate()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        viewModel.persistWatchProgress()
+        val ui = viewModel.uiState.value
+        val leavingWithoutPipOrAudio = !isInPictureInPictureMode && !isInPipMode && !ui.audioOnlyMode
+        if (leavingWithoutPipOrAudio && !isChangingConfigurations) {
+            viewModel.engine.pause()
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        val ui = viewModel.uiState.value
+        if (ui.engine.isPlaying && !ui.audioOnlyMode) {
+            enterPipIfSupported()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipMode = isInPictureInPictureMode
+    }
+
+    private fun enterPipIfSupported() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) &&
+            !isFinishing &&
+            !isDestroyed
+        ) {
+            val isPlaying = viewModel.uiState.value.engine.isPlaying
+            runCatching { enterPictureInPictureMode(buildPipParams(isPlaying)) }
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun buildPipParams(isPlaying: Boolean): PictureInPictureParams {
+        val info = viewModel.uiState.value.engine.videoInfo
+        val ratio = if (info.width > 0 && info.height > 0) {
+            Rational(info.width.coerceAtLeast(1), info.height.coerceAtLeast(1))
+        } else {
+            Rational(16, 9)
+        }
+
+        val actions = listOf(
+            createPipAction(
+                iconRes = android.R.drawable.ic_media_rew,
+                title = "-10s",
+                controlType = PIP_REWIND,
+            ),
+            createPipAction(
+                iconRes = if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                title = if (isPlaying) "Pause" else "Play",
+                controlType = PIP_PLAY_PAUSE,
+            ),
+            createPipAction(
+                iconRes = android.R.drawable.ic_media_ff,
+                title = "+10s",
+                controlType = PIP_FORWARD,
+            ),
+        )
+
+        return PictureInPictureParams.Builder()
+            .setAspectRatio(ratio)
+            .setActions(actions)
+            .build()
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun createPipAction(iconRes: Int, title: String, controlType: Int): RemoteAction {
+        val pending = PendingIntent.getBroadcast(
+            this,
+            controlType,
+            Intent(ACTION_PIP_CONTROL).setPackage(packageName).putExtra(EXTRA_PIP_TYPE, controlType),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return RemoteAction(
+            Icon.createWithResource(this, iconRes),
+            title,
+            title,
+            pending,
+        )
+    }
+
+    private fun handlePlaybackIntent(intent: Intent?) {
+        val targetUri = resolveTargetUri(intent) ?: return
+        val title = intent?.getStringExtra(EXTRA_TITLE)
+            ?: targetUri.lastPathSegment
+            ?: "Video Stream"
+        val folderPath = intent?.getStringExtra(EXTRA_FOLDER_PATH) ?: ""
+        val startPosMs = intent?.getLongExtra(EXTRA_START_POSITION_MS, 0L) ?: 0L
+        val audioOnly = intent?.getBooleanExtra(EXTRA_AUDIO_ONLY, false) ?: false
+
+        viewModel.startPlayback(
+            uri = targetUri,
+            title = title,
+            folderPath = folderPath,
+            explicitStartMs = startPosMs,
+            audioOnly = audioOnly,
+        )
+    }
+
+    private fun resolveTargetUri(intent: Intent?): Uri? {
+        if (intent == null) return null
+        if (intent.data != null) return intent.data
+        if (intent.action == Intent.ACTION_SEND) {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+        }
+        return null
+    }
+
+    private fun enableImmersiveMode() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    companion object {
+        const val EXTRA_TITLE = "extra_title"
+        const val EXTRA_FOLDER_PATH = "extra_folder_path"
+        const val EXTRA_START_POSITION_MS = "extra_start_position_ms"
+        const val EXTRA_AUDIO_ONLY = "extra_audio_only"
+
+        private const val ACTION_PIP_CONTROL = "com.brutal.vlc.PIP_CONTROL"
+        private const val EXTRA_PIP_TYPE = "extra_pip_type"
+        private const val PIP_REWIND = 1
+        private const val PIP_PLAY_PAUSE = 2
+        private const val PIP_FORWARD = 3
+
+        fun createLaunchIntent(
+            context: Context,
+            uri: Uri,
+            title: String? = null,
+            folderPath: String? = null,
+            startPositionMs: Long = 0L,
+            audioOnly: Boolean = false,
+        ): Intent = Intent(context, PlayerActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = uri
+            if (title != null) putExtra(EXTRA_TITLE, title)
+            if (folderPath != null) putExtra(EXTRA_FOLDER_PATH, folderPath)
+            putExtra(EXTRA_START_POSITION_MS, startPositionMs)
+            putExtra(EXTRA_AUDIO_ONLY, audioOnly)
+        }
+    }
+}

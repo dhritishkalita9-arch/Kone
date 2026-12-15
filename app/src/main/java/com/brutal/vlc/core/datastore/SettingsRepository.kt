@@ -1,0 +1,166 @@
+package com.brutal.vlc.core.datastore
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.brutal.vlc.core.model.DecoderMode
+import com.brutal.vlc.core.model.LibrarySortMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "brutal_vlc_settings")
+
+data class AppSettings(
+    val amoledDarkTheme: Boolean = false,
+    val defaultDecoder: DecoderMode = DecoderMode.AUTO,
+    val doubleTapSeekSeconds: Int = 10,
+    val quickSkipSeconds: Int = 85,
+    val holdSpeedDefault: Float = 2.0f,
+    val edgeGesturesEnabled: Boolean = true,
+    val holdFor2xEnabled: Boolean = true,
+    val horizontalScrubEnabled: Boolean = true,
+    val pinchZoomEnabled: Boolean = true,
+    val respectNoMedia: Boolean = true,
+    val showAudioFilesInLibrary: Boolean = false,
+    val autoPlayNextInFolder: Boolean = true,
+    val smbForceV1: Boolean = false,
+    val networkCachingMs: Int = 1500,
+    val openSubtitlesApiKey: String = "",
+    val librarySortMode: LibrarySortMode = LibrarySortMode.NAME_ASC,
+    val subtitleFontSizeSp: Float = 20f,
+    val subtitleBgOpacity: Float = 0.72f,
+    val uiSoundsEnabled: Boolean = true,
+)
+
+class SettingsRepository(private val context: Context) {
+
+    private object Keys {
+        val AMOLED_DARK = booleanPreferencesKey("amoled_dark")
+        val DEFAULT_DECODER = stringPreferencesKey("default_decoder")
+        val DOUBLE_TAP_SEEK_SEC = intPreferencesKey("double_tap_seek_sec")
+        val QUICK_SKIP_SEC = intPreferencesKey("quick_skip_sec")
+        val HOLD_SPEED_DEFAULT = floatPreferencesKey("hold_speed_default")
+        val EDGE_GESTURES = booleanPreferencesKey("edge_gestures")
+        val HOLD_FOR_2X = booleanPreferencesKey("hold_for_2x")
+        val HORIZONTAL_SCRUB = booleanPreferencesKey("horizontal_scrub")
+        val PINCH_ZOOM = booleanPreferencesKey("pinch_zoom")
+        val RESPECT_NOMEDIA = booleanPreferencesKey("respect_nomedia")
+        val SHOW_AUDIO_LIBRARY = booleanPreferencesKey("show_audio_library")
+        val AUTO_PLAY_NEXT = booleanPreferencesKey("auto_play_next")
+        val SMB_FORCE_V1 = booleanPreferencesKey("smb_force_v1")
+        val NETWORK_CACHING_MS = intPreferencesKey("network_caching_ms")
+        val OPENSUB_API_KEY = stringPreferencesKey("opensub_api_key")
+        val LIBRARY_SORT = stringPreferencesKey("library_sort")
+        val SUBTITLE_FONT_SP = floatPreferencesKey("subtitle_font_sp")
+        val SUBTITLE_BG_OPACITY = floatPreferencesKey("subtitle_bg_opacity")
+        val UI_SOUNDS_ENABLED = booleanPreferencesKey("ui_sounds_enabled")
+    }
+
+    val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
+        AppSettings(
+            amoledDarkTheme = prefs[Keys.AMOLED_DARK] ?: false,
+            defaultDecoder = prefs[Keys.DEFAULT_DECODER]?.let { DecoderMode.fromCode(it) } ?: DecoderMode.AUTO,
+            doubleTapSeekSeconds = prefs[Keys.DOUBLE_TAP_SEEK_SEC] ?: 10,
+            quickSkipSeconds = prefs[Keys.QUICK_SKIP_SEC] ?: 85,
+            holdSpeedDefault = prefs[Keys.HOLD_SPEED_DEFAULT] ?: 2.0f,
+            edgeGesturesEnabled = prefs[Keys.EDGE_GESTURES] ?: true,
+            holdFor2xEnabled = prefs[Keys.HOLD_FOR_2X] ?: true,
+            horizontalScrubEnabled = prefs[Keys.HORIZONTAL_SCRUB] ?: true,
+            pinchZoomEnabled = prefs[Keys.PINCH_ZOOM] ?: true,
+            respectNoMedia = prefs[Keys.RESPECT_NOMEDIA] ?: true,
+            showAudioFilesInLibrary = prefs[Keys.SHOW_AUDIO_LIBRARY] ?: false,
+            autoPlayNextInFolder = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
+            smbForceV1 = prefs[Keys.SMB_FORCE_V1] ?: false,
+            networkCachingMs = prefs[Keys.NETWORK_CACHING_MS] ?: 1500,
+            openSubtitlesApiKey = prefs[Keys.OPENSUB_API_KEY] ?: "",
+            librarySortMode = LibrarySortMode.entries.firstOrNull {
+                it.name == prefs[Keys.LIBRARY_SORT]
+            } ?: LibrarySortMode.NAME_ASC,
+            subtitleFontSizeSp = prefs[Keys.SUBTITLE_FONT_SP] ?: 20f,
+            subtitleBgOpacity = prefs[Keys.SUBTITLE_BG_OPACITY] ?: 0.72f,
+            uiSoundsEnabled = prefs[Keys.UI_SOUNDS_ENABLED] ?: true,
+        )
+    }
+
+    suspend fun setAmoledDark(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AMOLED_DARK] = enabled }
+    }
+
+    suspend fun setDefaultDecoder(mode: DecoderMode) {
+        context.settingsDataStore.edit { it[Keys.DEFAULT_DECODER] = mode.code }
+    }
+
+    suspend fun setDoubleTapSeekSeconds(seconds: Int) {
+        context.settingsDataStore.edit { it[Keys.DOUBLE_TAP_SEEK_SEC] = seconds.coerceIn(3, 60) }
+    }
+
+    suspend fun setQuickSkipSeconds(seconds: Int) {
+        context.settingsDataStore.edit { it[Keys.QUICK_SKIP_SEC] = seconds.coerceIn(5, 300) }
+    }
+
+    suspend fun setHoldSpeedDefault(speed: Float) {
+        context.settingsDataStore.edit { it[Keys.HOLD_SPEED_DEFAULT] = speed.coerceIn(1.25f, 3.0f) }
+    }
+
+    suspend fun setEdgeGesturesEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.EDGE_GESTURES] = enabled }
+    }
+
+    suspend fun setHoldFor2xEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.HOLD_FOR_2X] = enabled }
+    }
+
+    suspend fun setHorizontalScrubEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.HORIZONTAL_SCRUB] = enabled }
+    }
+
+    suspend fun setPinchZoomEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.PINCH_ZOOM] = enabled }
+    }
+
+    suspend fun setRespectNoMedia(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.RESPECT_NOMEDIA] = enabled }
+    }
+
+    suspend fun setShowAudioFilesInLibrary(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.SHOW_AUDIO_LIBRARY] = enabled }
+    }
+
+    suspend fun setAutoPlayNextInFolder(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_PLAY_NEXT] = enabled }
+    }
+
+    suspend fun setSmbForceV1(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.SMB_FORCE_V1] = enabled }
+    }
+
+    suspend fun setNetworkCachingMs(ms: Int) {
+        context.settingsDataStore.edit { it[Keys.NETWORK_CACHING_MS] = ms.coerceIn(0, 15000) }
+    }
+
+    suspend fun setOpenSubtitlesApiKey(apiKey: String) {
+        context.settingsDataStore.edit { it[Keys.OPENSUB_API_KEY] = apiKey.trim() }
+    }
+
+    suspend fun setLibrarySortMode(mode: LibrarySortMode) {
+        context.settingsDataStore.edit { it[Keys.LIBRARY_SORT] = mode.name }
+    }
+
+    suspend fun setSubtitleFontSizeSp(sp: Float) {
+        context.settingsDataStore.edit { it[Keys.SUBTITLE_FONT_SP] = sp.coerceIn(12f, 40f) }
+    }
+
+    suspend fun setSubtitleBgOpacity(alpha: Float) {
+        context.settingsDataStore.edit { it[Keys.SUBTITLE_BG_OPACITY] = alpha.coerceIn(0f, 1f) }
+    }
+
+    suspend fun setUiSoundsEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.UI_SOUNDS_ENABLED] = enabled }
+    }
+}
