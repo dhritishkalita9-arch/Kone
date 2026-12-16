@@ -28,11 +28,13 @@
 </p>
 
 <p align="center">
-  <img src="assets/screenshots/library-series.png" alt="Library and Auto-Grouped Series View" width="30%" />
+  <img src="assets/screenshots/home.png" alt="Kone Home Screen (Folders, Continue Watching & Series)" width="23%" />
   &nbsp;
-  <img src="assets/screenshots/network.png" alt="Network and LAN Streaming" width="30%" />
+  <img src="assets/screenshots/library-series.png" alt="Auto-Grouped Series Episode List" width="23%" />
   &nbsp;
-  <img src="assets/screenshots/settings.png" alt="Settings and Engine Controls" width="30%" />
+  <img src="assets/screenshots/network.png" alt="Network and LAN Streaming" width="23%" />
+  &nbsp;
+  <img src="assets/screenshots/settings.png" alt="Settings and Engine Controls" width="23%" />
 </p>
 
 ---
