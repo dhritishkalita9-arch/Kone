@@ -23,14 +23,17 @@
 
 ## Screenshots
 
-> **Placeholder — No screenshots committed yet.**
-> Add clean device screenshots to [`assets/screenshots/`](assets/screenshots/) (for example `library.png`, `player-hud.png`, `network.png`, and `settings.png`) and replace this notice with an image table. *(Tip: enable Do Not Disturb and use sample media before capturing screenshots for a public repo.)*
+<p align="center">
+  <img src="assets/screenshots/player-hud.png" alt="Kone Neo-Brutalist Video Player HUD" width="92%" />
+</p>
 
-<!--
-| Library | Player HUD |
-| :---: | :---: |
-| ![Library](assets/screenshots/library.png) | ![Player HUD](assets/screenshots/player-hud.png) |
--->
+<p align="center">
+  <img src="assets/screenshots/library-series.png" alt="Library and Auto-Grouped Series View" width="30%" />
+  &nbsp;
+  <img src="assets/screenshots/network.png" alt="Network and LAN Streaming" width="30%" />
+  &nbsp;
+  <img src="assets/screenshots/settings.png" alt="Settings and Engine Controls" width="30%" />
+</p>
 
 ---
 
@@ -121,7 +124,7 @@
 
 ## Roadmap / Known Issues
 
-- **Add README screenshots & first Release APK** (`TODO`: capture clean screenshots in `assets/screenshots/` and publish a signed v1.0.0 APK on GitHub Releases).
+- **First Release APK** (`TODO`: publish a signed v1.0.0 APK on GitHub Releases).
 - **Package ID cleanup** (`TODO`: rename internal `applicationId` / namespace from legacy `com.brutal.vlc` to a dedicated production ID before Play Store / F-Droid distribution).
 - **Release signing config** (`TODO`: `release` buildType currently uses Android's `debug` signing config for local sideloading; wire an external `keystore.properties` / CI signing flow before public store releases).
 - **Multi-ABI & tablet layouts:** Expand `abiFilters` if supporting older 32-bit devices or desktop Android emulators.
