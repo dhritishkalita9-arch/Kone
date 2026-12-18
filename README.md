@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.0.0-FFE600?style=flat-square&labelColor=000000" alt="Version 1.0.0" />
+  <img src="https://img.shields.io/badge/version-1.1.0-FFE600?style=flat-square&labelColor=000000" alt="Version 1.1.0" />
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B%20(API%2026--35)-2EFF9B?style=flat-square&labelColor=000000" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/language-Kotlin%202.0-1E4DFF?style=flat-square&labelColor=000000" alt="Kotlin" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-FF5470?style=flat-square&labelColor=000000" alt="License GPL-3.0" />
@@ -70,8 +70,7 @@
 
 ## Download / Install
 
-> **No release yet — build from source below.**
-> Compiled APKs will be published on the GitHub **Releases** page once the first tagged release is created.
+Download the latest compiled Android APK (`arm64-v8a`, Android 8.0+) directly from the [**GitHub Releases**](https://github.com/dhritishkalita9-arch/Kone/releases/latest) page (`app-release.apk`), or build from source below.
 
 ---
 
@@ -126,9 +125,8 @@
 
 ## Roadmap / Known Issues
 
-- **First Release APK** (`TODO`: publish a signed v1.0.0 APK on GitHub Releases).
 - **Package ID cleanup** (`TODO`: rename internal `applicationId` / namespace from legacy `com.brutal.vlc` to a dedicated production ID before Play Store / F-Droid distribution).
-- **Release signing config** (`TODO`: `release` buildType currently uses Android's `debug` signing config for local sideloading; wire an external `keystore.properties` / CI signing flow before public store releases).
+- **Release signing config** (`TODO`: `release` buildType currently uses Android's `debug` signing config for easy sideloading; wire an external `keystore.properties` / CI signing flow before Play Store / F-Droid releases).
 - **Multi-ABI & tablet layouts:** Expand `abiFilters` if supporting older 32-bit devices or desktop Android emulators.
 
 ---
