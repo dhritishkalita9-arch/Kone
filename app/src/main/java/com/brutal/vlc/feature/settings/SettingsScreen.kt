@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.brutal.vlc.core.model.DecoderMode
+import com.brutal.vlc.core.model.DoubleTapMode
 import com.brutal.vlc.ui.theme.BrutalColors
 import com.brutal.vlc.ui.theme.BrutalMonoStyles
 import com.brutal.vlc.ui.theme.BrutalTheme
@@ -211,6 +212,30 @@ fun SettingsScreen(
                         subtitle = "Smooth 2-finger continuous zoom up to 400%",
                         checked = s.pinchZoomEnabled,
                         onToggle = { viewModel.setPinchZoomEnabled(!s.pinchZoomEnabled) },
+                    )
+
+                    Text(
+                        text = "DOUBLE-TAP ACTION",
+                        style = BrutalMonoStyles.CodecTag,
+                        color = BrutalTheme.colors.inkMuted,
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DoubleTapMode.entries.forEach { mode ->
+                            NeoChip(
+                                text = mode.label,
+                                selected = s.doubleTapMode == mode,
+                                selectedColor = BrutalTheme.colors.accentYellow,
+                                onClick = { viewModel.setDoubleTapMode(mode) },
+                            )
+                        }
+                    }
+                    Text(
+                        text = s.doubleTapMode.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BrutalTheme.colors.inkMuted,
                     )
 
                     Text(

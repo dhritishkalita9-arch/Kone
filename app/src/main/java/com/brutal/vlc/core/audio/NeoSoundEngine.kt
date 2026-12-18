@@ -2,10 +2,15 @@ package com.brutal.vlc.core.audio
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioTrack
+import android.media.SoundPool
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
@@ -18,13 +23,14 @@ enum class NeoSound {
 }
 
 /**
- * Zero-asset procedural PCM synthesizer producing subtle, crisp tactile UI sounds
- * (~5KB total footprint) paired with Neo-Brutalist press haptics.
- * Automatically respects Android silent/vibrate mode and user preference.
+ * Zero-asset procedural PCM synthesizer preloaded once into a low-latency SoundPool
+ * (~5KB total footprint). Reusing preloaded SoundPool streams prevents AudioFlinger
+ * AudioTrack churn while LibVLC is adjusting playback speed or time-stretching.
  */
 class NeoSoundEngine(context: Context) {
 
-    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "NeoSoundThread").apply { isDaemon = true }
     }
@@ -33,52 +39,95 @@ class NeoSoundEngine(context: Context) {
     var isEnabled: Boolean = true
 
     private val sampleRate = 44_100
-    private val pcmBuffers: Map<NeoSound, ShortArray> by lazy {
-        mapOf(
-            NeoSound.TAP to synthTapPop(),
-            NeoSound.TICK to synthTinyTick(),
-            NeoSound.POSITIVE to synthChime(f1 = 523.25, f2 = 783.99, durMs = 58), // C5 -> G5 warm bloop
-            NeoSound.SOFT_DOWN to synthChime(f1 = 659.25, f2 = 440.0, durMs = 46), // E5 -> A4 soft pop
-        )
-    }
+    private val soundIds = ConcurrentHashMap<NeoSound, Int>()
+    private val loadedIds = ConcurrentHashMap.newKeySet<Int>()
+    private val lastTickPlayedMs = AtomicLong(0L)
 
-    private var activeTrack: AudioTrack? = null
+    private val soundPool: SoundPool = SoundPool.Builder()
+        .setMaxStreams(2)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build(),
+        )
+        .build()
+        .apply {
+            setOnLoadCompleteListener { _, sampleId, status ->
+                if (status == 0) {
+                    loadedIds.add(sampleId)
+                }
+            }
+        }
+
+    init {
+        executor.execute {
+            preloadAllSounds()
+        }
+    }
 
     fun play(sound: NeoSound) {
         if (!isEnabled) return
         if (audioManager.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
-
-        val samples = pcmBuffers[sound] ?: return
-        executor.execute {
-            runCatching {
-                activeTrack?.let { prev ->
-                    runCatching { prev.pause() }
-                    runCatching { prev.flush() }
-                    runCatching { prev.release() }
-                }
-                val byteSize = samples.size * 2
-                val track = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build(),
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setSampleRate(sampleRate)
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build(),
-                    )
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .setBufferSizeInBytes(byteSize)
-                    .build()
-
-                track.write(samples, 0, samples.size)
-                track.play()
-                activeTrack = track
+        if (sound == NeoSound.TICK) {
+            val now = System.currentTimeMillis()
+            val prev = lastTickPlayedMs.get()
+            if (now - prev < 55L || !lastTickPlayedMs.compareAndSet(prev, now)) {
+                return
             }
+        }
+        val id = soundIds[sound] ?: return
+        if (!loadedIds.contains(id)) return
+        runCatching {
+            soundPool.play(id, 0.85f, 0.85f, 0, 0, 1.0f)
+        }
+    }
+
+    private fun preloadAllSounds() {
+        runCatching {
+            val dir = File(appContext.cacheDir, "neo_sounds").apply { mkdirs() }
+            val buffers = mapOf(
+                NeoSound.TAP to synthTapPop(),
+                NeoSound.TICK to synthTinyTick(),
+                NeoSound.POSITIVE to synthChime(f1 = 523.25, f2 = 783.99, durMs = 58), // C5 -> G5 warm bloop
+                NeoSound.SOFT_DOWN to synthChime(f1 = 659.25, f2 = 440.0, durMs = 46), // E5 -> A4 soft pop
+            )
+            buffers.forEach { (sound, samples) ->
+                val wavFile = File(dir, "${sound.name.lowercase()}.wav")
+                writeMonoPcm16Wav(wavFile, samples, sampleRate)
+                val loaded = soundPool.load(wavFile.absolutePath, 1)
+                if (loaded > 0) {
+                    soundIds[sound] = loaded
+                }
+            }
+        }
+    }
+
+    private fun writeMonoPcm16Wav(file: File, samples: ShortArray, sampleRateHz: Int) {
+        val dataSize = samples.size * 2
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray())
+            putInt(36 + dataSize)
+            put("WAVE".toByteArray())
+            put("fmt ".toByteArray())
+            putInt(16) // PCM subchunk size
+            putShort(1) // PCM format
+            putShort(1) // Mono
+            putInt(sampleRateHz)
+            putInt(sampleRateHz * 2) // Byte rate
+            putShort(2) // Block align
+            putShort(16) // Bits per sample
+            put("data".toByteArray())
+            putInt(dataSize)
+        }.array()
+
+        val pcmBytes = ByteBuffer.allocate(dataSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+            samples.forEach { putShort(it) }
+        }.array()
+
+        FileOutputStream(file).use { out ->
+            out.write(header)
+            out.write(pcmBytes)
         }
     }
 

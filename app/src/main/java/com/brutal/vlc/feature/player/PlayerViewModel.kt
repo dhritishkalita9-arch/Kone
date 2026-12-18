@@ -23,6 +23,7 @@ import com.brutal.vlc.core.model.AbLoopState
 import com.brutal.vlc.core.model.AspectMode
 import com.brutal.vlc.core.model.DecoderMode
 import com.brutal.vlc.core.model.OpenSubtitleResult
+import com.brutal.vlc.core.model.PlayerGestureMath
 import com.brutal.vlc.core.model.SubtitleCue
 import com.brutal.vlc.core.model.SubtitleOverlayConfig
 import com.brutal.vlc.core.playback.LibVlcPlaybackEngine
@@ -59,10 +60,17 @@ enum class PlayerSheet {
     QUICK_TRIM,
 }
 
+enum class DoubleTapFeedbackKind {
+    SEEK_BACKWARD,
+    SEEK_FORWARD,
+    PLAY,
+    PAUSE,
+}
+
 data class DoubleTapFeedback(
-    val isForward: Boolean,
-    val accumulatedSeconds: Int,
-    val nonce: Long,
+    val kind: DoubleTapFeedbackKind,
+    val accumulatedSeconds: Int = 0,
+    val nonce: Long = 0L,
 )
 
 data class PlayerUiState(
@@ -252,7 +260,9 @@ class PlayerViewModel(
                 delay(80L)
                 val eng = engine.state.value
                 val st = internalState.value
-                if (eng.isPlaying && (st.hudVisible || st.showLiveSubSyncBar || st.subtitleConfig.primaryOverlayEnabled)) {
+                if (eng.isPlaying && !st.isHoldSpeedActive &&
+                    (st.hudVisible || st.showLiveSubSyncBar || st.subtitleConfig.primaryOverlayEnabled)
+                ) {
                     val liveMs = engine.pollCurrentPositionMs()
                     if (liveMs > eng.positionMs) {
                         engine.seekSyncPositionEstimate(liveMs)
@@ -519,10 +529,11 @@ class PlayerViewModel(
         if (state.isLocked || !state.settings.holdFor2xEnabled) return state.engine.playbackSpeed
         preHoldSpeed = state.engine.playbackSpeed
         val target = state.settings.holdSpeedDefault.coerceIn(1.5f, 3.0f)
-        engine.setSpeed(target)
+        engine.setSpeed(target, debounceMs = 0L)
         cancelHudAutoHide()
         internalState.update {
             it.copy(
+                hudVisible = false,
                 isHoldSpeedActive = true,
                 holdSpeedRate = target,
                 speedMenuExpanded = false,
@@ -532,27 +543,54 @@ class PlayerViewModel(
     }
 
     fun updateHoldSpeedFromSlide(accumulatedDxPx: Float, containerWidthPx: Float): Float {
-        val span = (containerWidthPx * 0.45f).coerceAtLeast(180f)
-        val deltaRate = (accumulatedDxPx / span) * 1.5f
-        val base = uiState.value.settings.holdSpeedDefault.coerceIn(1.5f, 3.0f)
-        val raw = (base + deltaRate).coerceIn(1.5f, 3.0f)
-        val quantized = ((raw * 10f).roundToInt() / 10f).coerceIn(1.5f, 3.0f)
         val prev = internalState.value.holdSpeedRate
-        if (quantized != prev) {
-            engine.setSpeed(quantized)
-            internalState.update { it.copy(holdSpeedRate = quantized) }
+        val base = uiState.value.settings.holdSpeedDefault.coerceIn(1.5f, 3.0f)
+        val next = PlayerGestureMath.quantizeHoldSpeed(
+            baseRate = base,
+            accumulatedDxPx = accumulatedDxPx,
+            containerWidthPx = containerWidthPx,
+            currentRate = prev,
+        )
+        if (next != prev) {
+            internalState.update { it.copy(holdSpeedRate = next) }
+            engine.setSpeed(next, debounceMs = 75L)
         }
-        return quantized
+        return next
     }
 
     fun endHoldSpeed() {
         if (!internalState.value.isHoldSpeedActive) return
-        engine.setSpeed(preHoldSpeed)
+        engine.setSpeed(preHoldSpeed, debounceMs = 0L)
         internalState.update { it.copy(isHoldSpeedActive = false) }
         scheduleHudAutoHide()
     }
 
-    // --- Double-Tap Stacked Seek ---
+    // --- Double-Tap Play/Pause & Stacked Seek ---
+    fun triggerDoubleTapPlayPause() {
+        if (internalState.value.isLocked) return
+        val willPlay = !engine.state.value.isPlaying
+        engine.togglePlayPause()
+        if (internalState.value.hudVisible) {
+            if (willPlay) scheduleHudAutoHide() else cancelHudAutoHide()
+        }
+        doubleTapAccumSeconds = 0
+        doubleTapLastForward = null
+        internalState.update {
+            it.copy(
+                doubleTapFeedback = DoubleTapFeedback(
+                    kind = if (willPlay) DoubleTapFeedbackKind.PLAY else DoubleTapFeedbackKind.PAUSE,
+                    accumulatedSeconds = 0,
+                    nonce = System.nanoTime(),
+                ),
+            )
+        }
+        doubleTapClearJob?.cancel()
+        doubleTapClearJob = viewModelScope.launch {
+            delay(650L)
+            internalState.update { it.copy(doubleTapFeedback = null) }
+        }
+    }
+
     fun triggerDoubleTapSeek(isForward: Boolean) {
         val stepSec = uiState.value.settings.doubleTapSeekSeconds.coerceIn(5, 30)
         if (doubleTapLastForward == isForward && doubleTapClearJob?.isActive == true) {
@@ -568,7 +606,7 @@ class PlayerViewModel(
         internalState.update {
             it.copy(
                 doubleTapFeedback = DoubleTapFeedback(
-                    isForward = isForward,
+                    kind = if (isForward) DoubleTapFeedbackKind.SEEK_FORWARD else DoubleTapFeedbackKind.SEEK_BACKWARD,
                     accumulatedSeconds = doubleTapAccumSeconds,
                     nonce = System.nanoTime(),
                 ),

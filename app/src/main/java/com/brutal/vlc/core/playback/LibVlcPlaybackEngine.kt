@@ -2,6 +2,7 @@ package com.brutal.vlc.core.playback
 
 import android.content.ContentResolver
 import android.content.Context
+import android.media.AudioManager
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
@@ -26,6 +27,10 @@ import org.videolan.libvlc.interfaces.IMedia
 import org.videolan.libvlc.interfaces.IVLCVout
 import org.videolan.libvlc.util.VLCVideoLayout
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 class LibVlcPlaybackEngine(
@@ -45,6 +50,16 @@ class LibVlcPlaybackEngine(
     private var lastWindowWidth: Int = 0
     private var lastWindowHeight: Int = 0
     private var activeSmbV1: Boolean = false
+    private val audioSessionId: Int = runCatching {
+        (context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.generateAudioSessionId() ?: 0
+    }.getOrDefault(0)
+    private val rateLock = Any()
+    private val rateExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "KoneRateThread").apply { isDaemon = true }
+    }
+    private var pendingRateTask: ScheduledFuture<*>? = null
+    @Volatile
+    private var targetPlaybackSpeed: Float = 1.0f
 
     private val newVideoLayoutListener =
         IVLCVout.OnNewVideoLayoutListener { _, width, height, visibleWidth, visibleHeight, sarNum, sarDen ->
@@ -103,6 +118,10 @@ class LibVlcPlaybackEngine(
                     pendingStartSeekMs = 0L
                     player.setTime(seekTarget, false)
                 }
+                val desiredRate = targetPlaybackSpeed
+                if (abs(player.rate - desiredRate) > 0.01f) {
+                    scheduleRateApply(desiredRate, 0L)
+                }
                 refreshMetadataAndTracks(player)
                 _state.update {
                     it.copy(
@@ -113,7 +132,7 @@ class LibVlcPlaybackEngine(
                         durationMs = player.length.coerceAtLeast(it.durationMs),
                         positionMs = player.time.coerceAtLeast(0L),
                         isSeekable = player.isSeekable,
-                        playbackSpeed = player.rate,
+                        playbackSpeed = desiredRate,
                     )
                 }
             }
@@ -212,12 +231,16 @@ class LibVlcPlaybackEngine(
         activeSmbV1 = smbForceV1
 
         val options = arrayListOf(
-            "--avcodec-fast",
-            "--subsdec-encoding=UTF-8",
             "--audio-time-stretch",
-            "--drop-late-frames",
-            "--skip-frames",
+            "--audio-resampler", "soxr",
+            "--avcodec-skiploopfilter", "1",
+            "--avcodec-skip-frame", "0",
+            "--avcodec-skip-idct", "0",
+            "--subsdec-encoding=UTF-8",
         )
+        if (audioSessionId > 0) {
+            options.add("--audiotrack-session-id=$audioSessionId")
+        }
         if (smbForceV1) {
             options.add("--smb-force-v1")
         }
@@ -526,7 +549,7 @@ class LibVlcPlaybackEngine(
         }
 
         media.addOption(":network-caching=${networkCachingMs.coerceIn(200, 15000)}")
-        media.addOption(":file-caching=1000")
+        media.addOption(":file-caching=350")
         media.addOption(":live-caching=1000")
         if (audioOnly) {
             media.addOption(":no-video")
@@ -581,6 +604,10 @@ class LibVlcPlaybackEngine(
     }
 
     private fun detachAndReleaseInternal(clearUri: Boolean) {
+        synchronized(rateLock) {
+            pendingRateTask?.cancel(false)
+            pendingRateTask = null
+        }
         runCatching { mediaPlayer?.setEventListener(null) }
         runCatching { mediaPlayer?.stop() }
         runCatching {
@@ -639,11 +666,28 @@ class LibVlcPlaybackEngine(
         }
     }
 
-    override fun setSpeed(rate: Float) {
+    override fun setSpeed(rate: Float, debounceMs: Long) {
         val clamped = rate.coerceIn(0.25f, 4.0f)
-        val player = mediaPlayer ?: return
-        player.rate = clamped
+        targetPlaybackSpeed = clamped
         _state.update { it.copy(playbackSpeed = clamped) }
+        if (mediaPlayer == null) return
+        scheduleRateApply(clamped, debounceMs)
+    }
+
+    private fun scheduleRateApply(targetRate: Float, debounceMs: Long) {
+        synchronized(rateLock) {
+            pendingRateTask?.cancel(false)
+            val delayMs = debounceMs.coerceAtLeast(0L)
+            val task = Runnable {
+                val player = mediaPlayer ?: return@Runnable
+                if (player.isReleased) return@Runnable
+                val latestTarget = targetPlaybackSpeed
+                if (abs(player.rate - latestTarget) > 0.01f) {
+                    runCatching { player.rate = latestTarget }
+                }
+            }
+            pendingRateTask = rateExecutor.schedule(task, delayMs, TimeUnit.MILLISECONDS)
+        }
     }
 
     override fun setAspectMode(mode: AspectMode) {
@@ -766,7 +810,7 @@ class LibVlcPlaybackEngine(
         player.setEqualizer(eq)
     }
 
-    override fun currentAudioSessionId(): Int? = null
+    override fun currentAudioSessionId(): Int? = audioSessionId.takeIf { it > 0 }
 
     fun pollCurrentPositionMs(): Long {
         val player = mediaPlayer ?: return _state.value.positionMs

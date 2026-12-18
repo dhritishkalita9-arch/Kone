@@ -112,7 +112,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.brutal.vlc.core.audio.NeoSound
 import com.brutal.vlc.core.model.AspectMode
 import com.brutal.vlc.core.model.DecoderMode
+import com.brutal.vlc.core.model.DoubleTapAction
 import com.brutal.vlc.core.model.FormatUtils
+import com.brutal.vlc.core.model.PlayerGestureMath
 import com.brutal.vlc.ui.theme.BrutalColors
 import com.brutal.vlc.ui.theme.BrutalMonoStyles
 import com.brutal.vlc.ui.theme.LocalNeoSoundEngine
@@ -160,7 +162,7 @@ fun PlayerScreen(
     val latestState by rememberUpdatedState(state)
     var canvasSize by remember { mutableStateOf(IntSize(1080, 720)) }
     var lastTapMs by remember { mutableLongStateOf(0L) }
-    var lastTapZoneIsRight by remember { mutableStateOf<Boolean?>(null) }
+    var lastTapAction by remember { mutableStateOf<DoubleTapAction?>(null) }
     var pendingSingleTapJob by remember { mutableStateOf<Job?>(null) }
     var pickingSecondarySub by remember { mutableStateOf(false) }
 
@@ -419,8 +421,8 @@ fun PlayerScreen(
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 soundEngine?.play(NeoSound.TICK)
                                             }
-                                            primary.consume()
                                         }
+                                        primary.consume()
                                         continue
                                     }
 
@@ -499,29 +501,45 @@ fun PlayerScreen(
                                     viewModel.toggleHud()
                                 } else {
                                     val now = System.currentTimeMillis()
-                                    val isLeftZone = downX < widthF * 0.38f
-                                    val isRightZone = downX > widthF * 0.62f
-                                    val canDoubleTap = (isLeftZone || isRightZone) &&
-                                        (now - lastTapMs) < 280L &&
-                                        lastTapZoneIsRight == isRightZone
+                                    val tapAction = PlayerGestureMath.resolveDoubleTapAction(
+                                        mode = latestState.settings.doubleTapMode,
+                                        tapX = downX,
+                                        containerWidthPx = widthF,
+                                    )
+                                    val canDoubleTap = (now - lastTapMs) < 300L && lastTapAction == tapAction
 
                                     if (canDoubleTap) {
                                         pendingSingleTapJob?.cancel()
                                         pendingSingleTapJob = null
-                                        lastTapMs = now
-                                        viewModel.triggerDoubleTapSeek(isForward = isRightZone)
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        soundEngine?.play(NeoSound.TICK)
+                                        when (tapAction) {
+                                            DoubleTapAction.PLAY_PAUSE -> {
+                                                lastTapMs = 0L
+                                                lastTapAction = null
+                                                viewModel.triggerDoubleTapPlayPause()
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                soundEngine?.play(NeoSound.TAP)
+                                            }
+                                            DoubleTapAction.SEEK_BACKWARD -> {
+                                                lastTapMs = now
+                                                lastTapAction = tapAction
+                                                viewModel.triggerDoubleTapSeek(isForward = false)
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                soundEngine?.play(NeoSound.TICK)
+                                            }
+                                            DoubleTapAction.SEEK_FORWARD -> {
+                                                lastTapMs = now
+                                                lastTapAction = tapAction
+                                                viewModel.triggerDoubleTapSeek(isForward = true)
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                soundEngine?.play(NeoSound.TICK)
+                                            }
+                                        }
                                     } else {
                                         lastTapMs = now
-                                        lastTapZoneIsRight = when {
-                                            isRightZone -> true
-                                            isLeftZone -> false
-                                            else -> null
-                                        }
+                                        lastTapAction = tapAction
                                         pendingSingleTapJob?.cancel()
                                         pendingSingleTapJob = coroutineScope.launch {
-                                            delay(220L)
+                                            delay(280L)
                                             viewModel.toggleHud()
                                         }
                                     }
@@ -634,43 +652,68 @@ fun PlayerScreen(
             }
         }
 
-        // 7. Hold-for-2x Speed Banner
-        AnimatedVisibility(
-            visible = state.isHoldSpeedActive,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 18.dp),
-        ) {
-            HoldSpeedBanner(activeSpeed = state.holdSpeedRate)
-        }
-
-        // 8. Double-Tap Stacked Seek Burst Pill
+        // 8. Double-Tap Play/Pause & Stacked Seek Feedback Pill
         state.doubleTapFeedback?.let { feedback ->
-            val align = if (feedback.isForward) Alignment.CenterEnd else Alignment.CenterStart
-            Box(
-                modifier = Modifier
-                    .align(align)
-                    .padding(horizontal = 36.dp)
-                    .neoBrutalBox(
-                        backgroundColor = BrutalColors.PlayerHudSurface,
-                        borderColor = BrutalColors.ElectricMint,
-                        shadowColor = BrutalColors.PureBlack,
-                        borderWidth = 2.5.dp,
-                    )
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                Text(
-                    text = if (feedback.isForward) {
-                        "+${feedback.accumulatedSeconds}S >>"
-                    } else {
-                        "<< -${feedback.accumulatedSeconds}S"
-                    },
-                    style = BrutalMonoStyles.BigHudMetric,
-                    color = BrutalColors.AcidYellow,
-                )
+            when (feedback.kind) {
+                DoubleTapFeedbackKind.PLAY,
+                DoubleTapFeedbackKind.PAUSE, -> {
+                    val isPlay = feedback.kind == DoubleTapFeedbackKind.PLAY
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .neoBrutalBox(
+                                backgroundColor = BrutalColors.PlayerHudSurface,
+                                borderColor = if (isPlay) BrutalColors.ElectricMint else BrutalColors.AcidYellow,
+                                shadowColor = BrutalColors.PureBlack,
+                                borderWidth = 2.5.dp,
+                            )
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (isPlay) Icons.Default.PlayArrow else Icons.Default.Pause,
+                                contentDescription = if (isPlay) "Playing" else "Paused",
+                                tint = if (isPlay) BrutalColors.ElectricMint else BrutalColors.AcidYellow,
+                                modifier = Modifier.size(26.dp),
+                            )
+                            Text(
+                                text = if (isPlay) "PLAY" else "PAUSED",
+                                style = BrutalMonoStyles.BigHudMetric,
+                                color = BrutalColors.PureWhite,
+                            )
+                        }
+                    }
+                }
+                DoubleTapFeedbackKind.SEEK_FORWARD,
+                DoubleTapFeedbackKind.SEEK_BACKWARD, -> {
+                    val isForward = feedback.kind == DoubleTapFeedbackKind.SEEK_FORWARD
+                    val align = if (isForward) Alignment.CenterEnd else Alignment.CenterStart
+                    Box(
+                        modifier = Modifier
+                            .align(align)
+                            .padding(horizontal = 36.dp)
+                            .neoBrutalBox(
+                                backgroundColor = BrutalColors.PlayerHudSurface,
+                                borderColor = BrutalColors.ElectricMint,
+                                shadowColor = BrutalColors.PureBlack,
+                                borderWidth = 2.5.dp,
+                            )
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    ) {
+                        Text(
+                            text = if (isForward) {
+                                "+${feedback.accumulatedSeconds}S >>"
+                            } else {
+                                "<< -${feedback.accumulatedSeconds}S"
+                            },
+                            style = BrutalMonoStyles.BigHudMetric,
+                            color = BrutalColors.AcidYellow,
+                        )
+                    }
+                }
             }
         }
 
@@ -807,6 +850,19 @@ fun PlayerScreen(
             )
         }
 
+        // 14B. Hold-for-2x Speed Banner (rendered above HUD & clear of top bar)
+        AnimatedVisibility(
+            visible = state.isHoldSpeedActive,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 18.dp),
+        ) {
+            HoldSpeedBanner(activeSpeed = state.holdSpeedRate)
+        }
+
         // 15. Player Bottom Sheets
         when (state.activeSheet) {
             PlayerSheet.NONE -> Unit
@@ -879,7 +935,7 @@ private fun HoldSpeedBanner(activeSpeed: Float) {
         )
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             stops.forEach { stop ->
-                val isNearest = abs(activeSpeed - stop) <= 0.25f
+                val isNearest = abs(activeSpeed - stop) < 0.14f
                 Box(
                     modifier = Modifier
                         .background(

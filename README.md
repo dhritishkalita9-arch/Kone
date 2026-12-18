@@ -49,7 +49,7 @@
 ### Touch-First Video Player (`LibVLC 3.6.5`)
 - **Hold-for-2x with Slide Speed:** Long-press anywhere on the video canvas to jump to `2.0x` (configurable `1.5x–3.0x`) and slide horizontally to adjust speed smoothly.
 - **Speed Popover:** On-screen speed chip with `0.05x` step `-` / `+` buttons and quick presets (`0.75x`, `1.0x`, `1.25x`, `1.5x`, `2.0x`, range `0.25x–4.0x`).
-- **Smart Seek & Scaling:** Double-tap left/right to seek (`5s` / `10s` / `15s` / `30s` with tap-stacking), horizontal swipe scrub with live thumbnail preview, `-1F` / `+1F` frame-stepping while paused, pinch-to-zoom (`100%–400%`) + pan, and aspect modes (`FIT`, `FILL`, `16:9`, `4:3`, `1:1`, `ZOOM`).
+- **Smart Seek, Play/Pause & Scaling:** Double-tap center (`36%`) to toggle Play/Pause (or double-tap anywhere via Settings) and double-tap left/right sides (`32%`) to seek (`5s` / `10s` / `15s` / `30s` with tap-stacking), horizontal swipe scrub with live thumbnail preview, `-1F` / `+1F` frame-stepping while paused, pinch-to-zoom (`100%–400%`) + pan, and aspect modes (`FIT`, `FILL`, `16:9`, `4:3`, `1:1`, `ZOOM`).
 - **Edge Gestures & Lock:** Left-edge swipe for brightness (including software **Extra Dim** below `0%` for dark rooms); right-edge swipe for volume boost up to `200%`. Smart lock hides controls with a press-and-hold unlock badge.
 - **Playback Utilities:** Quick-skip button (`+30s` / `+60s` / `+85s` / `+90s`), seekbar chapter tick markers & chapter sheet, instant **A–B loop**, full-resolution screenshot capture (`Pictures/KONE`), lossless MP4 clip trim export via `MediaMuxer` (`Movies/KONE`), Picture-in-Picture (`PiP`), and background audio playback (`PlaybackService` + notification controls).
 

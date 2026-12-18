@@ -8,6 +8,7 @@ import com.brutal.vlc.core.database.dao.WatchHistoryDao
 import com.brutal.vlc.core.datastore.AppSettings
 import com.brutal.vlc.core.datastore.SettingsRepository
 import com.brutal.vlc.core.model.DecoderMode
+import com.brutal.vlc.core.model.DoubleTapMode
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -45,6 +46,10 @@ class SettingsViewModel(
 
     fun setDefaultDecoder(mode: DecoderMode) = viewModelScope.launch {
         settingsRepository.setDefaultDecoder(mode)
+    }
+
+    fun setDoubleTapMode(mode: DoubleTapMode) = viewModelScope.launch {
+        settingsRepository.setDoubleTapMode(mode)
     }
 
     fun setHoldFor2xEnabled(enabled: Boolean) = viewModelScope.launch {

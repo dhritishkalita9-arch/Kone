@@ -78,7 +78,7 @@ interface PlaybackEngine {
     fun seekBy(deltaMs: Long, fast: Boolean = false)
     fun stepFrame(forward: Boolean)
 
-    fun setSpeed(rate: Float)
+    fun setSpeed(rate: Float, debounceMs: Long = 0L)
     fun setAspectMode(mode: AspectMode)
     fun setEngineVolume(volumePercent: Int)
 

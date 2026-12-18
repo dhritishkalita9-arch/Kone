@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.brutal.vlc.core.model.DecoderMode
+import com.brutal.vlc.core.model.DoubleTapMode
 import com.brutal.vlc.core.model.LibrarySortMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -19,6 +20,7 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 data class AppSettings(
     val amoledDarkTheme: Boolean = false,
     val defaultDecoder: DecoderMode = DecoderMode.AUTO,
+    val doubleTapMode: DoubleTapMode = DoubleTapMode.THREE_ZONE,
     val doubleTapSeekSeconds: Int = 10,
     val quickSkipSeconds: Int = 85,
     val holdSpeedDefault: Float = 2.0f,
@@ -43,6 +45,7 @@ class SettingsRepository(private val context: Context) {
     private object Keys {
         val AMOLED_DARK = booleanPreferencesKey("amoled_dark")
         val DEFAULT_DECODER = stringPreferencesKey("default_decoder")
+        val DOUBLE_TAP_MODE = stringPreferencesKey("double_tap_mode")
         val DOUBLE_TAP_SEEK_SEC = intPreferencesKey("double_tap_seek_sec")
         val QUICK_SKIP_SEC = intPreferencesKey("quick_skip_sec")
         val HOLD_SPEED_DEFAULT = floatPreferencesKey("hold_speed_default")
@@ -66,6 +69,7 @@ class SettingsRepository(private val context: Context) {
         AppSettings(
             amoledDarkTheme = prefs[Keys.AMOLED_DARK] ?: false,
             defaultDecoder = prefs[Keys.DEFAULT_DECODER]?.let { DecoderMode.fromCode(it) } ?: DecoderMode.AUTO,
+            doubleTapMode = DoubleTapMode.fromCode(prefs[Keys.DOUBLE_TAP_MODE]),
             doubleTapSeekSeconds = prefs[Keys.DOUBLE_TAP_SEEK_SEC] ?: 10,
             quickSkipSeconds = prefs[Keys.QUICK_SKIP_SEC] ?: 85,
             holdSpeedDefault = prefs[Keys.HOLD_SPEED_DEFAULT] ?: 2.0f,
@@ -94,6 +98,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDefaultDecoder(mode: DecoderMode) {
         context.settingsDataStore.edit { it[Keys.DEFAULT_DECODER] = mode.code }
+    }
+
+    suspend fun setDoubleTapMode(mode: DoubleTapMode) {
+        context.settingsDataStore.edit { it[Keys.DOUBLE_TAP_MODE] = mode.code }
     }
 
     suspend fun setDoubleTapSeekSeconds(seconds: Int) {
