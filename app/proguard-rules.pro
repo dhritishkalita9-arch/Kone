@@ -32,6 +32,9 @@
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 -dontwarn kotlinx.coroutines.**
 
+# In-app GitHub Releases updater DTOs (kotlinx.serialization)
+-keep class com.brutal.vlc.core.update.** { *; }
+
 # OkHttp / Okio optional platform warnings
 -dontwarn okhttp3.**
 -dontwarn okio.**

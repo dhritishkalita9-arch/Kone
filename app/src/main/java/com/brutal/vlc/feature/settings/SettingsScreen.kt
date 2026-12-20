@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,8 +33,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.brutal.vlc.BuildConfig
 import com.brutal.vlc.core.model.DecoderMode
 import com.brutal.vlc.core.model.DoubleTapMode
+import com.brutal.vlc.core.update.UpdateCheckState
 import com.brutal.vlc.ui.theme.BrutalColors
 import com.brutal.vlc.ui.theme.BrutalMonoStyles
 import com.brutal.vlc.ui.theme.BrutalTheme
@@ -397,6 +400,65 @@ fun SettingsScreen(
                         leadingIcon = Icons.Default.CleaningServices,
                         containerColor = BrutalTheme.colors.accentPink,
                         onClick = { viewModel.clearWatchHistory() },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        }
+
+        // 6. App Updates (GitHub Releases)
+        item(key = "app_updates") {
+            val uState = state.updateState
+            NeoCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SettingsSectionTitle("APP UPDATES")
+                        NeoChip(
+                            text = "v${BuildConfig.VERSION_NAME}",
+                            selected = true,
+                            selectedColor = BrutalTheme.colors.accentMint,
+                        )
+                    }
+
+                    SettingsToggleRow(
+                        title = "AUTO-CHECK ON LAUNCH",
+                        subtitle = "Quietly check GitHub Releases for newer Kone APKs on startup",
+                        checked = s.autoCheckUpdates,
+                        onToggle = { viewModel.setAutoCheckUpdates(!s.autoCheckUpdates) },
+                    )
+
+                    val statusText = when (uState) {
+                        UpdateCheckState.Checking -> "Checking GitHub Releases..."
+                        is UpdateCheckState.UpToDate -> "You're up to date (v${uState.currentVersion})."
+                        is UpdateCheckState.Available -> "Update available: ${uState.info.tagName}"
+                        is UpdateCheckState.Downloading -> "Downloading ${uState.info.tagName}..."
+                        is UpdateCheckState.PermissionRequired -> "Permission needed to install ${uState.info.tagName}."
+                        is UpdateCheckState.ReadyToInstall -> "${uState.info.tagName} is ready to install."
+                        is UpdateCheckState.Error -> uState.message
+                        UpdateCheckState.Idle -> null
+                    }
+                    if (statusText != null) {
+                        Text(
+                            text = statusText,
+                            style = BrutalMonoStyles.Timestamp,
+                            color = if (uState is UpdateCheckState.Error) {
+                                BrutalColors.PunchPink
+                            } else {
+                                BrutalTheme.colors.inkMuted
+                            },
+                        )
+                    }
+
+                    NeoButton(
+                        text = if (uState is UpdateCheckState.Checking) "CHECKING..." else "CHECK FOR UPDATES",
+                        leadingIcon = Icons.Default.SystemUpdate,
+                        containerColor = BrutalTheme.colors.accentYellow,
+                        enabled = uState !is UpdateCheckState.Checking && uState !is UpdateCheckState.Downloading,
+                        onClick = { viewModel.checkForUpdatesManual() },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

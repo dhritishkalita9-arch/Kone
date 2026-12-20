@@ -65,6 +65,7 @@
 
 ### Neo-Brutalist UI & Tactile Feel
 - **Dual-Surface Theme:** Warm Off-White (`#F4F1EA`) Light Mode and AMOLED Pure Black (`#000000`) Dark Mode paired with an always-dark translucent player HUD.
+- **In-App GitHub Updates:** Automatically checks GitHub Releases on launch (toggleable) or manually from **Settings → App Updates**, downloads `app-release.apk` with progress & SHA-256 verification, and launches Android's installer directly inside Kone.
 - **Tactile Feedback:** Solid black borders, hard offset drop shadows, press-down shadow collapse physics, haptic ticks, procedural PCM tactile UI sounds (`NeoSoundEngine`, toggleable in Settings), and adaptive `60Hz` / `120Hz` refresh rate selection.
 - **Supported Media Extensions:** `62` video, `53` audio, `24` subtitle, and `6` playlist extensions via `libvlc-all:3.6.5`.
 

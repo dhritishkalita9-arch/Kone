@@ -38,6 +38,8 @@ data class AppSettings(
     val subtitleFontSizeSp: Float = 20f,
     val subtitleBgOpacity: Float = 0.72f,
     val uiSoundsEnabled: Boolean = true,
+    val autoCheckUpdates: Boolean = true,
+    val skippedUpdateTag: String = "",
 )
 
 class SettingsRepository(private val context: Context) {
@@ -63,6 +65,8 @@ class SettingsRepository(private val context: Context) {
         val SUBTITLE_FONT_SP = floatPreferencesKey("subtitle_font_sp")
         val SUBTITLE_BG_OPACITY = floatPreferencesKey("subtitle_bg_opacity")
         val UI_SOUNDS_ENABLED = booleanPreferencesKey("ui_sounds_enabled")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val SKIPPED_UPDATE_TAG = stringPreferencesKey("skipped_update_tag")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -89,6 +93,8 @@ class SettingsRepository(private val context: Context) {
             subtitleFontSizeSp = prefs[Keys.SUBTITLE_FONT_SP] ?: 20f,
             subtitleBgOpacity = prefs[Keys.SUBTITLE_BG_OPACITY] ?: 0.72f,
             uiSoundsEnabled = prefs[Keys.UI_SOUNDS_ENABLED] ?: true,
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            skippedUpdateTag = prefs[Keys.SKIPPED_UPDATE_TAG] ?: "",
         )
     }
 
@@ -170,5 +176,13 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setUiSoundsEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.UI_SOUNDS_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+    }
+
+    suspend fun setSkippedUpdateTag(tag: String) {
+        context.settingsDataStore.edit { it[Keys.SKIPPED_UPDATE_TAG] = tag.trim() }
     }
 }

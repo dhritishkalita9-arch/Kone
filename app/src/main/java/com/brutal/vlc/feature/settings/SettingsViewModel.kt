@@ -9,6 +9,8 @@ import com.brutal.vlc.core.datastore.AppSettings
 import com.brutal.vlc.core.datastore.SettingsRepository
 import com.brutal.vlc.core.model.DecoderMode
 import com.brutal.vlc.core.model.DoubleTapMode
+import com.brutal.vlc.core.update.AppUpdateManager
+import com.brutal.vlc.core.update.UpdateCheckState
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -18,21 +20,25 @@ import kotlinx.coroutines.launch
 data class SettingsUiState(
     val settings: AppSettings = AppSettings(),
     val hiddenFolders: List<String> = emptyList(),
+    val updateState: UpdateCheckState = UpdateCheckState.Idle,
 )
 
 class SettingsViewModel(
     private val settingsRepository: SettingsRepository,
     private val mediaRepository: LocalMediaRepository,
     private val watchHistoryDao: WatchHistoryDao,
+    private val appUpdateManager: AppUpdateManager,
 ) : ViewModel() {
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.settings,
         mediaRepository.observeLibrary(),
-    ) { settings, snapshot ->
+        appUpdateManager.state,
+    ) { settings, snapshot, updateState ->
         SettingsUiState(
             settings = settings,
             hiddenFolders = snapshot.hiddenFolders,
+            updateState = updateState,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -124,14 +130,28 @@ class SettingsViewModel(
         watchHistoryDao.clearAll()
     }
 
+    fun setAutoCheckUpdates(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setAutoCheckUpdates(enabled)
+    }
+
+    fun checkForUpdatesManual() {
+        appUpdateManager.checkForUpdates(manual = true)
+    }
+
     class Factory(
         private val settingsRepository: SettingsRepository,
         private val mediaRepository: LocalMediaRepository,
         private val watchHistoryDao: WatchHistoryDao,
+        private val appUpdateManager: AppUpdateManager,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return SettingsViewModel(settingsRepository, mediaRepository, watchHistoryDao) as T
+            return SettingsViewModel(
+                settingsRepository,
+                mediaRepository,
+                watchHistoryDao,
+                appUpdateManager,
+            ) as T
         }
     }
 }

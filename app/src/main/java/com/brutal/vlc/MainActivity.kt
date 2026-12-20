@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,8 +46,10 @@ import com.brutal.vlc.feature.library.LibraryViewModel
 import com.brutal.vlc.feature.network.NetworkScreen
 import com.brutal.vlc.feature.network.NetworkViewModel
 import com.brutal.vlc.feature.player.PlayerActivity
+import com.brutal.vlc.feature.settings.AppUpdateDialog
 import com.brutal.vlc.feature.settings.SettingsScreen
 import com.brutal.vlc.feature.settings.SettingsViewModel
+import kotlinx.coroutines.flow.first
 import com.brutal.vlc.ui.theme.BrutalColors
 import com.brutal.vlc.ui.theme.BrutalTheme
 import com.brutal.vlc.ui.theme.BrutalVlcTheme
@@ -69,6 +72,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         enableAdaptiveHighRefreshRate()
+        (application as BrutalVlcApp).container.appUpdateManager.refreshInstallPermissionState()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -99,8 +103,16 @@ class MainActivity : ComponentActivity() {
                     settingsRepository = appContainer.settingsRepository,
                     mediaRepository = appContainer.localMediaRepository,
                     watchHistoryDao = appContainer.database.watchHistoryDao(),
+                    appUpdateManager = appContainer.appUpdateManager,
                 ),
             )
+            val updateState by appContainer.appUpdateManager.state.collectAsStateWithLifecycle()
+
+            LaunchedEffect(Unit) {
+                if (appContainer.settingsRepository.settings.first().autoCheckUpdates) {
+                    appContainer.appUpdateManager.checkForUpdates(manual = false)
+                }
+            }
 
             BrutalVlcTheme(darkTheme = settings.amoledDarkTheme) {
                 var selectedTab by rememberSaveable { mutableStateOf(MainTab.LIBRARY) }
@@ -158,6 +170,11 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+
+                AppUpdateDialog(
+                    state = updateState,
+                    updateManager = appContainer.appUpdateManager,
+                )
             }
         }
     }

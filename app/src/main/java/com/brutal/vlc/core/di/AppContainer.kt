@@ -11,6 +11,7 @@ import com.brutal.vlc.core.playback.LibVlcPlaybackEngine
 import com.brutal.vlc.core.playback.MediaCaptureManager
 import com.brutal.vlc.core.playback.PlaybackQueueManager
 import com.brutal.vlc.core.playback.VideoThumbnailLoader
+import com.brutal.vlc.core.update.AppUpdateManager
 
 /**
  * Lightweight manual dependency container created once at Application startup.
@@ -20,6 +21,7 @@ class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
     val database: AppDatabase by lazy { AppDatabase.build(appContext) }
     val settingsRepository: SettingsRepository by lazy { SettingsRepository(appContext) }
+    val appUpdateManager: AppUpdateManager by lazy { AppUpdateManager(appContext, settingsRepository) }
     val soundEngine: NeoSoundEngine by lazy { NeoSoundEngine(appContext) }
     val thumbnailLoader: VideoThumbnailLoader by lazy { VideoThumbnailLoader(appContext) }
     val playbackEngine: LibVlcPlaybackEngine by lazy { LibVlcPlaybackEngine(appContext) }
