@@ -12,6 +12,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.brutal.vlc.BrutalVlcApp
 import com.brutal.vlc.core.audio.NeoSound
+import com.brutal.vlc.core.data.LocalMediaRepository
 import com.brutal.vlc.core.data.OpenSubtitlesRepository
 import com.brutal.vlc.core.database.dao.FolderPreferenceDao
 import com.brutal.vlc.core.database.dao.WatchHistoryDao
@@ -29,6 +30,8 @@ import com.brutal.vlc.core.model.SubtitleOverlayConfig
 import com.brutal.vlc.core.playback.LibVlcPlaybackEngine
 import com.brutal.vlc.core.playback.MediaCaptureManager
 import com.brutal.vlc.core.playback.PlaybackEngineState
+import com.brutal.vlc.core.playback.PlaybackQueueManager
+import com.brutal.vlc.core.playback.PlaybackQueueState
 import com.brutal.vlc.core.playback.PlaybackService
 import com.brutal.vlc.core.playback.ScrubThumbnailExtractor
 import com.brutal.vlc.core.playback.SubtitleParser
@@ -136,6 +139,12 @@ data class PlayerUiState(
     val trimEndMs: Long = 10_000L,
     val isExportingTrim: Boolean = false,
     val toastBanner: String? = null,
+
+    // Series Episodes & Queue Switcher + Up-Next Autoplay
+    val queue: PlaybackQueueState = PlaybackQueueState(),
+    val showEpisodeDrawer: Boolean = false,
+    val upNextCountdownSec: Int? = null,
+    val endedNextPromptVisible: Boolean = false,
 )
 
 class PlayerViewModel(
@@ -146,6 +155,8 @@ class PlayerViewModel(
     private val openSubtitlesRepository: OpenSubtitlesRepository,
     private val captureManager: MediaCaptureManager,
     private val settingsRepository: SettingsRepository,
+    private val localMediaRepository: LocalMediaRepository,
+    private val playbackQueueManager: PlaybackQueueManager,
 ) : ViewModel() {
 
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -159,6 +170,7 @@ class PlayerViewModel(
     private var lockBadgeHideJob: Job? = null
     private var scrubFrameJob: Job? = null
     private var toastClearJob: Job? = null
+    private var upNextCountdownJob: Job? = null
 
     private var preHoldSpeed: Float = 1.0f
     private var doubleTapAccumSeconds: Int = 0
@@ -174,7 +186,8 @@ class PlayerViewModel(
         internalState,
         engine.state,
         settingsRepository.settings,
-    ) { ui, engineState, settings ->
+        playbackQueueManager.state,
+    ) { ui, engineState, settings, queueState ->
         val activePrimary = if (ui.subtitleConfig.primaryOverlayEnabled && ui.primarySubCues.isNotEmpty()) {
             SubtitleParser.findActiveText(
                 cues = ui.primarySubCues,
@@ -197,6 +210,7 @@ class PlayerViewModel(
         ui.copy(
             engine = engineState,
             settings = settings,
+            queue = queueState,
             activePrimarySubText = activePrimary,
             activeSecondarySubText = activeSecondary,
         )
@@ -209,14 +223,21 @@ class PlayerViewModel(
     init {
         syncInitialSystemVolume()
 
-        // Monitor engine state for auto-hide trigger, per-folder track restore & A-B Loop wrap-around
+        // Monitor engine state for auto-hide trigger, per-folder track restore, A-B Loop & completion
         viewModelScope.launch {
             var wasPlaying = false
+            var wasEnded = false
             engine.state.collect { eng ->
                 val becamePlaying = !wasPlaying && eng.isPlaying
                 wasPlaying = eng.isPlaying
                 if (becamePlaying && internalState.value.hudVisible) {
                     scheduleHudAutoHide()
+                }
+
+                val becameEnded = !wasEnded && eng.hasEnded
+                wasEnded = eng.hasEnded
+                if (becameEnded) {
+                    onPlaybackCompleted()
                 }
 
                 // Lazy apply folder preferred audio track
@@ -292,6 +313,7 @@ class PlayerViewModel(
         folderPath: String,
         explicitStartMs: Long,
         audioOnly: Boolean,
+        openSheet: String? = null,
     ) {
         val isNet = uri.scheme?.lowercase() in setOf(
             "http", "https", "rtsp", "rtmp", "rtp", "smb", "ftp", "ftps", "ftpes",
@@ -299,7 +321,12 @@ class PlayerViewModel(
         )
         val uriString = uri.toString()
         val needsContentMetaLookup = title.isBlank() || title.all { it.isDigit() } || folderPath.isBlank()
+        val requestedSheet = when (openSheet) {
+            "SUBTITLES" -> PlayerSheet.SUBTITLES
+            else -> PlayerSheet.NONE
+        }
 
+        upNextCountdownJob?.cancel()
         internalState.update {
             it.copy(
                 title = title,
@@ -310,6 +337,11 @@ class PlayerViewModel(
                 hudVisible = true,
                 onlineSearchQuery = cleanTitleForSubSearch(title),
                 abLoop = AbLoopState(),
+                showEpisodeDrawer = false,
+                upNextCountdownSec = null,
+                endedNextPromptVisible = false,
+                activeSheet = requestedSheet,
+                speedMenuExpanded = false,
             )
         }
 
@@ -335,6 +367,17 @@ class PlayerViewModel(
         scrubExtractor.prepare(uri)
 
         viewModelScope.launch {
+            val uriMatchesQueue = playbackQueueManager.setCurrentUri(uriString)
+            val curQueue = playbackQueueManager.state.value
+            if (!isNet && (!uriMatchesQueue || (!curQueue.isSeriesQueue && curQueue.items.size <= 1))) {
+                val series = localMediaRepository.ensureScannedAndFindSeries(uriString)
+                if (series != null && series.items.size > 1) {
+                    playbackQueueManager.replaceFromSeries(series, uriString)
+                }
+            }
+        }
+
+        viewModelScope.launch {
             val settings = settingsRepository.settings.first()
             val folderPref = if (folderPath.isNotBlank()) {
                 folderPreferenceDao.getForFolder(folderPath)
@@ -344,7 +387,9 @@ class PlayerViewModel(
             val savedHistory = watchHistoryDao.getByUri(uriString)
             val resumeMs = when {
                 explicitStartMs > 0L -> explicitStartMs
-                savedHistory != null && savedHistory.positionMs > 1500L -> savedHistory.positionMs
+                savedHistory != null && !savedHistory.isWatched && savedHistory.positionMs > 1500L -> {
+                    savedHistory.positionMs
+                }
                 else -> 0L
             }
 
@@ -401,7 +446,11 @@ class PlayerViewModel(
             if (audioOnly) {
                 PlaybackService.startAudioService(appContext, title, uriString, folderPath)
             }
-            scheduleHudAutoHide()
+            if (requestedSheet == PlayerSheet.NONE) {
+                scheduleHudAutoHide()
+            } else {
+                cancelHudAutoHide()
+            }
         }
     }
 
@@ -1104,8 +1153,136 @@ class PlayerViewModel(
         internalState.update {
             it.copy(
                 activeSheet = sheet,
+                showEpisodeDrawer = false,
                 speedMenuExpanded = false,
             )
+        }
+    }
+
+    fun toggleEpisodeDrawer() {
+        val next = !internalState.value.showEpisodeDrawer
+        internalState.update {
+            it.copy(
+                showEpisodeDrawer = next,
+                activeSheet = PlayerSheet.NONE,
+                speedMenuExpanded = false,
+                hudVisible = true,
+            )
+        }
+        if (next) cancelHudAutoHide() else scheduleHudAutoHide()
+    }
+
+    fun closeEpisodeDrawer() {
+        internalState.update { it.copy(showEpisodeDrawer = false) }
+        scheduleHudAutoHide()
+    }
+
+    fun switchToQueueIndex(index: Int) {
+        val curUri = internalState.value.mediaUri
+        if (curUri.isNotBlank()) {
+            persistWatchProgress()
+        }
+        upNextCountdownJob?.cancel()
+        val nextItem = playbackQueueManager.setCurrentIndex(index) ?: return
+        val audioMode = nextItem.isAudioOnly || internalState.value.audioOnlyMode
+        val startMs = if (nextItem.isWatched) 0L else nextItem.resumePositionMs
+        (appContext.applicationContext as? BrutalVlcApp)?.container?.soundEngine?.play(NeoSound.TAP)
+        startPlayback(
+            uri = Uri.parse(nextItem.uri),
+            title = nextItem.title,
+            folderPath = nextItem.folderPath,
+            explicitStartMs = startMs,
+            audioOnly = audioMode,
+        )
+    }
+
+    fun playNextEpisode(): Boolean {
+        val queueState = playbackQueueManager.state.value
+        val nextIdx = queueState.currentIndex + 1
+        if (queueState.nextItem == null || nextIdx !in queueState.items.indices) return false
+        switchToQueueIndex(nextIdx)
+        return true
+    }
+
+    fun playPreviousEpisode(): Boolean {
+        val queueState = playbackQueueManager.state.value
+        val prevIdx = queueState.currentIndex - 1
+        if (queueState.previousItem == null || prevIdx !in queueState.items.indices) return false
+        switchToQueueIndex(prevIdx)
+        return true
+    }
+
+    fun cancelUpNextPrompt() {
+        upNextCountdownJob?.cancel()
+        upNextCountdownJob = null
+        internalState.update {
+            it.copy(
+                upNextCountdownSec = null,
+                endedNextPromptVisible = false,
+            )
+        }
+        scheduleHudAutoHide()
+    }
+
+    fun replayCurrentFromStart() {
+        cancelUpNextPrompt()
+        val uri = internalState.value.mediaUri
+        if (uri.isNotBlank()) {
+            playbackQueueManager.syncItemState(uri, 0L, isWatched = false)
+        }
+        engine.seekTo(0L, fast = false)
+        if (!engine.state.value.isPlaying) {
+            engine.togglePlayPause()
+        }
+        scheduleHudAutoHide()
+    }
+
+    fun toggleAutoPlayNextEpisode() {
+        viewModelScope.launch {
+            val next = !settingsRepository.settings.first().autoPlayNextInFolder
+            settingsRepository.setAutoPlayNextInFolder(next)
+            showToast(if (next) "Autoplay next episode: ON" else "Autoplay next episode: OFF")
+        }
+    }
+
+    private fun onPlaybackCompleted() {
+        persistWatchProgress(forceCompleted = true)
+        val nextItem = playbackQueueManager.state.value.nextItem
+        if (nextItem == null) {
+            showToast("Marked as seen")
+            internalState.update { it.copy(hudVisible = true) }
+            cancelHudAutoHide()
+            return
+        }
+        viewModelScope.launch {
+            val autoplay = settingsRepository.settings.first().autoPlayNextInFolder
+            if (autoplay) {
+                upNextCountdownJob?.cancel()
+                cancelHudAutoHide()
+                upNextCountdownJob = viewModelScope.launch {
+                    for (sec in 4 downTo 1) {
+                        internalState.update {
+                            it.copy(
+                                upNextCountdownSec = sec,
+                                endedNextPromptVisible = false,
+                                hudVisible = true,
+                            )
+                        }
+                        delay(1_000L)
+                    }
+                    internalState.update { it.copy(upNextCountdownSec = null) }
+                    playNextEpisode()
+                }
+            } else {
+                cancelHudAutoHide()
+                internalState.update {
+                    it.copy(
+                        upNextCountdownSec = null,
+                        endedNextPromptVisible = true,
+                        hudVisible = true,
+                    )
+                }
+            }
         }
     }
 
@@ -1273,15 +1450,18 @@ class PlayerViewModel(
         }
     }
 
-    fun persistWatchProgress() {
+    fun persistWatchProgress(forceCompleted: Boolean = false) {
         val st = uiState.value
         val uri = st.mediaUri
         if (uri.isBlank()) return
         val duration = st.engine.durationMs
         val rawPos = st.engine.positionMs
-        // Do not overwrite saved progress with empty 0/0 state after engine.stop().
-        if (duration <= 0L && rawPos <= 0L) return
-        val posToSave = if (duration > 10_000L && rawPos >= (duration * 0.97f).toLong()) 0L else rawPos
+        // Do not overwrite saved progress with empty 0/0 state after engine.stop() unless explicitly ended.
+        if (!forceCompleted && duration <= 0L && rawPos <= 0L) return
+        val finishedNow = forceCompleted ||
+            st.engine.hasEnded ||
+            (duration > 10_000L && rawPos >= (duration * 0.92f).toLong())
+        val posToSave = if (finishedNow) 0L else rawPos
         val resTag = when {
             st.engine.videoInfo.height >= 2160 -> "4K"
             st.engine.videoInfo.height >= 1080 -> "1080P"
@@ -1297,19 +1477,27 @@ class PlayerViewModel(
         val persistScope = (appContext.applicationContext as? BrutalVlcApp)?.appIoScope
             ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
         persistScope.launch {
+            val existing = watchHistoryDao.getByUri(uri)
+            val nextWatched = when {
+                finishedNow -> true
+                rawPos > 3_000L -> false
+                else -> existing?.isWatched ?: false
+            }
             watchHistoryDao.upsert(
                 WatchHistoryEntity(
                     uri = uri,
                     title = titleSnapshot,
                     folderPath = folderSnapshot,
                     positionMs = posToSave,
-                    durationMs = duration,
+                    durationMs = duration.coerceAtLeast(existing?.durationMs ?: 0L),
                     lastPlayedAtMs = nowMs,
-                    resolutionTag = resTag,
-                    codecTag = codecSnapshot,
+                    resolutionTag = resTag ?: existing?.resolutionTag,
+                    codecTag = codecSnapshot ?: existing?.codecTag,
                     isNetwork = isNetworkSnapshot,
+                    isWatched = nextWatched,
                 ),
             )
+            playbackQueueManager.syncItemState(uri, posToSave, nextWatched)
         }
     }
 
@@ -1330,6 +1518,7 @@ class PlayerViewModel(
         hudAutoHideJob?.cancel()
         val st = internalState.value
         if (!st.hudVisible || st.speedMenuExpanded || st.activeSheet != PlayerSheet.NONE ||
+            st.showEpisodeDrawer || st.upNextCountdownSec != null || st.endedNextPromptVisible ||
             st.isScrubbing || st.isHoldSpeedActive || st.showLiveSubSyncBar
         ) {
             return
@@ -1339,6 +1528,9 @@ class PlayerViewModel(
             if (engine.state.value.isPlaying &&
                 !internalState.value.speedMenuExpanded &&
                 internalState.value.activeSheet == PlayerSheet.NONE &&
+                !internalState.value.showEpisodeDrawer &&
+                internalState.value.upNextCountdownSec == null &&
+                !internalState.value.endedNextPromptVisible &&
                 !internalState.value.isScrubbing &&
                 !internalState.value.isHoldSpeedActive &&
                 !internalState.value.showLiveSubSyncBar
@@ -1366,6 +1558,8 @@ class PlayerViewModel(
         private val openSubtitlesRepository: OpenSubtitlesRepository,
         private val captureManager: MediaCaptureManager,
         private val settingsRepository: SettingsRepository,
+        private val localMediaRepository: LocalMediaRepository,
+        private val playbackQueueManager: PlaybackQueueManager,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1377,6 +1571,8 @@ class PlayerViewModel(
                 openSubtitlesRepository = openSubtitlesRepository,
                 captureManager = captureManager,
                 settingsRepository = settingsRepository,
+                localMediaRepository = localMediaRepository,
+                playbackQueueManager = playbackQueueManager,
             ) as T
         }
     }

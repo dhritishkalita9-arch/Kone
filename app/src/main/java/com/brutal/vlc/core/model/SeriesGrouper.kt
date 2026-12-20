@@ -229,10 +229,11 @@ object SeriesGrouper {
             val orderedItems = sortedPairs.map { it.first }
             val distinctSeasons = sortedPairs.mapNotNull { it.second.season }.toSet().size.coerceAtLeast(1)
 
-            // Prefer resume item in progress, otherwise first episode
+            // Prefer active in-progress episode, otherwise first unwatched episode, otherwise first episode
             val inProgress = orderedItems
-                .filter { it.resumePositionMs > 0L }
+                .filter { !it.isWatched && it.resumePositionMs > 0L }
                 .maxByOrNull { it.dateModifiedSec }
+            val firstUnwatched = orderedItems.firstOrNull { !it.isWatched }
             val displayName = sortedPairs
                 .map { it.second.displayTitle }
                 .groupBy { it }
@@ -248,8 +249,8 @@ object SeriesGrouper {
                     totalDurationMs = orderedItems.sumOf { it.durationMs.coerceAtLeast(0L) },
                     totalSizeBytes = orderedItems.sumOf { it.sizeBytes.coerceAtLeast(0L) },
                     latestModifiedSec = orderedItems.maxOfOrNull { it.dateModifiedSec } ?: 0L,
-                    previewUri = inProgress?.uri ?: orderedItems.firstOrNull()?.uri,
-                    resumeItem = inProgress ?: orderedItems.firstOrNull(),
+                    previewUri = (inProgress ?: firstUnwatched ?: orderedItems.firstOrNull())?.uri,
+                    resumeItem = inProgress ?: firstUnwatched ?: orderedItems.firstOrNull(),
                 ),
             )
         }

@@ -87,6 +87,7 @@ class MainActivity : ComponentActivity() {
                 factory = LibraryViewModel.Factory(
                     mediaRepository = appContainer.localMediaRepository,
                     settingsRepository = appContainer.settingsRepository,
+                    playbackQueueManager = appContainer.playbackQueueManager,
                     thumbnailLoader = appContainer.thumbnailLoader,
                 ),
             )
@@ -124,7 +125,7 @@ class MainActivity : ComponentActivity() {
                         when (selectedTab) {
                             MainTab.LIBRARY -> LibraryScreen(
                                 viewModel = libraryViewModel,
-                                onPlayMedia = { uri, title, folderPath, resumeMs, audioOnly ->
+                                onPlayMedia = { uri, title, folderPath, resumeMs, audioOnly, openSheet ->
                                     startActivity(
                                         PlayerActivity.createLaunchIntent(
                                             context = this@MainActivity,
@@ -133,6 +134,7 @@ class MainActivity : ComponentActivity() {
                                             folderPath = folderPath,
                                             startPositionMs = resumeMs,
                                             audioOnly = audioOnly,
+                                            openSheet = openSheet,
                                         ),
                                     )
                                 },

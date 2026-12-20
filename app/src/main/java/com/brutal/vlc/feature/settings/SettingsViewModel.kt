@@ -76,6 +76,10 @@ class SettingsViewModel(
         settingsRepository.setPinchZoomEnabled(enabled)
     }
 
+    fun setAutoPlayNextEpisode(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setAutoPlayNextInFolder(enabled)
+    }
+
     fun setDoubleTapSeekSeconds(sec: Int) = viewModelScope.launch {
         settingsRepository.setDoubleTapSeekSeconds(sec)
     }

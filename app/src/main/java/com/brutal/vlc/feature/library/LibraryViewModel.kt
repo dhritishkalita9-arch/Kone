@@ -10,9 +10,12 @@ import com.brutal.vlc.core.datastore.SettingsRepository
 import com.brutal.vlc.core.model.ContinueWatchingItem
 import com.brutal.vlc.core.model.FolderGroup
 import com.brutal.vlc.core.model.LibrarySortMode
+import com.brutal.vlc.core.model.PlaylistGroup
 import com.brutal.vlc.core.model.SeriesGroup
 import com.brutal.vlc.core.model.SeriesGrouper
 import com.brutal.vlc.core.model.VideoItem
+import com.brutal.vlc.core.playback.PlaybackQueueManager
+import com.brutal.vlc.core.playback.PlaybackQueueManager.Companion.toQueueItem
 import com.brutal.vlc.core.playback.VideoThumbnailLoader
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,7 +32,15 @@ enum class LibraryViewMode(val label: String) {
     FOLDERS("FOLDERS"),
     SERIES("SERIES"),
     VIDEOS("ALL VIDEOS"),
+    PLAYLISTS("PLAYLISTS"),
 }
+
+data class VideoMenuContext(
+    val videoUri: String,
+    val contextList: List<VideoItem>,
+    val contextTitle: String?,
+    val isSeries: Boolean,
+)
 
 data class LibraryUiState(
     val isScanning: Boolean = false,
@@ -38,13 +49,17 @@ data class LibraryUiState(
     val searchQuery: String = "",
     val selectedFolderPath: String? = null,
     val selectedSeriesKey: String? = null,
+    val selectedPlaylistId: Long? = null,
     val folders: List<FolderGroup> = emptyList(),
     val series: List<SeriesGroup> = emptyList(),
+    val playlists: List<PlaylistGroup> = emptyList(),
+    val favoriteVideos: List<VideoItem> = emptyList(),
     val recentSeriesStrip: List<SeriesGroup> = emptyList(),
     val selectedFolder: FolderGroup? = null,
     val selectedFolderSubSeries: List<SeriesGroup> = emptyList(),
     val selectedFolderLooseVideos: List<VideoItem> = emptyList(),
     val selectedSeries: SeriesGroup? = null,
+    val selectedPlaylist: PlaylistGroup? = null,
     val filteredVideosInSelectedSeries: List<VideoItem> = emptyList(),
     val searchMatchedVideos: List<VideoItem> = emptyList(),
     val allVideos: List<VideoItem> = emptyList(),
@@ -54,12 +69,21 @@ data class LibraryUiState(
     val showSortSheet: Boolean = false,
     val showHiddenFoldersSheet: Boolean = false,
     val showStreamUrlDialog: Boolean = false,
+    val activeMenuVideo: VideoItem? = null,
+    val activeMenuList: List<VideoItem> = emptyList(),
+    val activeMenuTitle: String? = null,
+    val activeMenuIsSeries: Boolean = false,
+    val infoDialogVideo: VideoItem? = null,
+    val playlistPickerVideo: VideoItem? = null,
+    val confirmDeleteVideo: VideoItem? = null,
+    val statusBanner: String? = null,
     val totalVideoCount: Int = 0,
 )
 
 class LibraryViewModel(
     private val mediaRepository: LocalMediaRepository,
     private val settingsRepository: SettingsRepository,
+    private val playbackQueueManager: PlaybackQueueManager,
     val thumbnailLoader: VideoThumbnailLoader,
 ) : ViewModel() {
 
@@ -69,62 +93,96 @@ class LibraryViewModel(
     private val searchQuery = MutableStateFlow("")
     private val selectedFolderPath = MutableStateFlow<String?>(null)
     private val selectedSeriesKey = MutableStateFlow<String?>(null)
+    private val selectedPlaylistId = MutableStateFlow<Long?>(null)
     private val showSortSheet = MutableStateFlow(false)
     private val showHiddenSheet = MutableStateFlow(false)
     private val showStreamDialog = MutableStateFlow(false)
+    private val activeMenuContext = MutableStateFlow<VideoMenuContext?>(null)
+    private val infoDialogUri = MutableStateFlow<String?>(null)
+    private val playlistPickerUri = MutableStateFlow<String?>(null)
+    private val confirmDeleteUri = MutableStateFlow<String?>(null)
+    private val statusBanner = MutableStateFlow<String?>(null)
+
     private var mediaObserverUnregister: (() -> Unit)? = null
     private var observerDebounceJob: Job? = null
+    private var bannerClearJob: Job? = null
 
-    private data class UiFlags(
+    private data class NavFlags(
         val scanning: Boolean,
         val permission: Boolean,
         val mode: LibraryViewMode,
         val query: String,
         val selectedFolder: String?,
         val selectedSeries: String?,
+        val selectedPlaylist: Long?,
+    )
+
+    private data class OverlayFlags(
         val sortSheet: Boolean,
         val hiddenSheet: Boolean,
         val streamDialog: Boolean,
+        val menuContext: VideoMenuContext?,
+        val infoUri: String?,
+        val playlistPickerUri: String?,
+        val deleteUri: String?,
+        val banner: String?,
     )
 
-    private val uiFlagsFlow = combine(
-        isScanning,
-        hasPermission,
-        searchQuery,
-        selectedFolderPath,
-        selectedSeriesKey,
-    ) { scanning, perm, q, folder, seriesKey ->
-        UiFlags(
-            scanning = scanning,
-            permission = perm,
-            mode = LibraryViewMode.FOLDERS,
-            query = q,
-            selectedFolder = folder,
-            selectedSeries = seriesKey,
-            sortSheet = false,
-            hiddenSheet = false,
-            streamDialog = false,
+    private val navFlagsFlow: kotlinx.coroutines.flow.Flow<NavFlags> = combine(
+        combine(isScanning, hasPermission, viewMode, searchQuery) { sc, perm, mode, q ->
+            listOf<Any?>(sc, perm, mode, q)
+        },
+        combine(selectedFolderPath, selectedSeriesKey, selectedPlaylistId) { f, s, p ->
+            Triple(f, s, p)
+        },
+    ) { first, second ->
+        NavFlags(
+            scanning = first[0] as Boolean,
+            permission = first[1] as Boolean,
+            mode = first[2] as LibraryViewMode,
+            query = first[3] as String,
+            selectedFolder = second.first,
+            selectedSeries = second.second,
+            selectedPlaylist = second.third,
         )
-    }.combine(viewMode) { flags, m ->
-        flags.copy(mode = m)
-    }.combine(showSortSheet) { flags, sortS ->
-        flags.copy(sortSheet = sortS)
-    }.combine(showHiddenSheet) { flags, hiddenS ->
-        flags.copy(hiddenSheet = hiddenS)
-    }.combine(showStreamDialog) { flags, streamD ->
-        flags.copy(streamDialog = streamD)
+    }
+
+    private val overlayFlagsFlow: kotlinx.coroutines.flow.Flow<OverlayFlags> = combine(
+        combine(showSortSheet, showHiddenSheet, showStreamDialog, activeMenuContext) { s, h, d, m ->
+            listOf<Any?>(s, h, d, m)
+        },
+        combine(infoDialogUri, playlistPickerUri, confirmDeleteUri, statusBanner) { i, p, del, b ->
+            listOf<Any?>(i, p, del, b)
+        },
+    ) { sheets, dialogs ->
+        OverlayFlags(
+            sortSheet = sheets[0] as Boolean,
+            hiddenSheet = sheets[1] as Boolean,
+            streamDialog = sheets[2] as Boolean,
+            menuContext = sheets[3] as VideoMenuContext?,
+            infoUri = dialogs[0] as String?,
+            playlistPickerUri = dialogs[1] as String?,
+            deleteUri = dialogs[2] as String?,
+            banner = dialogs[3] as String?,
+        )
     }
 
     val uiState: StateFlow<LibraryUiState> = combine(
         mediaRepository.observeLibrary(),
-        uiFlagsFlow,
-    ) { snapshot: LibrarySnapshot, flags: UiFlags ->
+        navFlagsFlow,
+        overlayFlagsFlow,
+    ) { snapshot: LibrarySnapshot, flags: NavFlags, overlays: OverlayFlags ->
         val needle = flags.query.trim().lowercase(Locale.US)
+        val itemByUri = snapshot.allItems.associateBy { it.uri }
+
         val selectedGroup = flags.selectedFolder?.let { path ->
             snapshot.folders.firstOrNull { it.folderPath == path }
         }
         val selectedSeriesGroup = flags.selectedSeries?.let { key ->
             snapshot.series.firstOrNull { it.seriesKey == key }
+        }
+        val selectedPlaylistGroup = flags.selectedPlaylist?.let { id ->
+            snapshot.playlists.firstOrNull { it.id == id }
         }
 
         val visibleFolders = if (needle.isEmpty()) {
@@ -185,7 +243,7 @@ class LibraryViewModel(
             }
         }
 
-        val topLevelMatches = if (selectedGroup == null && selectedSeriesGroup == null && needle.isNotEmpty()) {
+        val topLevelMatches = if (selectedGroup == null && selectedSeriesGroup == null && selectedPlaylistGroup == null && needle.isNotEmpty()) {
             snapshot.allItems.filter { item ->
                 item.title.lowercase(Locale.US).contains(needle) ||
                     item.fileName.lowercase(Locale.US).contains(needle) ||
@@ -223,22 +281,34 @@ class LibraryViewModel(
             searchQuery = flags.query,
             selectedFolderPath = selectedGroup?.folderPath,
             selectedSeriesKey = selectedSeriesGroup?.seriesKey,
+            selectedPlaylistId = selectedPlaylistGroup?.id,
             folders = visibleFolders,
             series = visibleSeries,
+            playlists = snapshot.playlists,
+            favoriteVideos = snapshot.favoriteVideos,
             recentSeriesStrip = recentStrip,
             selectedFolder = selectedGroup,
             selectedFolderSubSeries = folderSubSeries,
             selectedFolderLooseVideos = folderLooseVideos,
             selectedSeries = selectedSeriesGroup,
+            selectedPlaylist = selectedPlaylistGroup,
             filteredVideosInSelectedSeries = seriesVideos,
             searchMatchedVideos = topLevelMatches,
             allVideos = allSortedVideos,
             continueWatching = snapshot.continueWatching,
             hiddenFolders = snapshot.hiddenFolders,
             sortMode = snapshot.sortMode,
-            showSortSheet = flags.sortSheet,
-            showHiddenFoldersSheet = flags.hiddenSheet,
-            showStreamUrlDialog = flags.streamDialog,
+            showSortSheet = overlays.sortSheet,
+            showHiddenFoldersSheet = overlays.hiddenSheet,
+            showStreamUrlDialog = overlays.streamDialog,
+            activeMenuVideo = overlays.menuContext?.videoUri?.let { itemByUri[it] },
+            activeMenuList = overlays.menuContext?.contextList ?: emptyList(),
+            activeMenuTitle = overlays.menuContext?.contextTitle,
+            activeMenuIsSeries = overlays.menuContext?.isSeries == true,
+            infoDialogVideo = overlays.infoUri?.let { itemByUri[it] },
+            playlistPickerVideo = overlays.playlistPickerUri?.let { itemByUri[it] },
+            confirmDeleteVideo = overlays.deleteUri?.let { itemByUri[it] },
+            statusBanner = overlays.banner,
             totalVideoCount = snapshot.allItems.size,
         )
     }.stateIn(
@@ -271,6 +341,7 @@ class LibraryViewModel(
 
     override fun onCleared() {
         observerDebounceJob?.cancel()
+        bannerClearJob?.cancel()
         mediaObserverUnregister?.invoke()
         mediaObserverUnregister = null
         super.onCleared()
@@ -280,6 +351,7 @@ class LibraryViewModel(
         viewMode.value = mode
         selectedFolderPath.value = null
         selectedSeriesKey.value = null
+        selectedPlaylistId.value = null
     }
 
     fun openSeries(seriesKey: String) {
@@ -288,6 +360,14 @@ class LibraryViewModel(
 
     fun closeSeries() {
         selectedSeriesKey.value = null
+    }
+
+    fun openPlaylist(playlistId: Long) {
+        selectedPlaylistId.value = playlistId
+    }
+
+    fun closePlaylist() {
+        selectedPlaylistId.value = null
     }
 
     fun onPermissionUpdated(granted: Boolean) {
@@ -318,6 +398,7 @@ class LibraryViewModel(
     fun openFolder(folderPath: String) {
         selectedFolderPath.value = folderPath
         selectedSeriesKey.value = null
+        selectedPlaylistId.value = null
     }
 
     fun closeFolder() {
@@ -365,9 +446,200 @@ class LibraryViewModel(
         showStreamDialog.value = visible
     }
 
+    // --- 3-Dot Video Menu & Queue/Playlist/Seen/Favorite Actions ---
+    fun openVideoMenu(
+        video: VideoItem,
+        contextList: List<VideoItem>,
+        contextTitle: String?,
+        isSeries: Boolean,
+    ) {
+        activeMenuContext.value = VideoMenuContext(
+            videoUri = video.uri,
+            contextList = contextList,
+            contextTitle = contextTitle,
+            isSeries = isSeries,
+        )
+    }
+
+    fun closeVideoMenu() {
+        activeMenuContext.value = null
+    }
+
+    fun prepareQueueForPlay(
+        video: VideoItem,
+        contextList: List<VideoItem>,
+        contextTitle: String?,
+        isSeries: Boolean,
+        audioOnly: Boolean = false,
+    ) {
+        // Automatically attach matching SeriesGroup if the video belongs to any grouped series
+        val matchingSeries = if (isSeries) {
+            null
+        } else {
+            uiState.value.series.firstOrNull { grp -> grp.items.any { it.uri == video.uri } }
+        }
+
+        if (matchingSeries != null) {
+            val entries = matchingSeries.items.map { item ->
+                item.toQueueItem().let { if (audioOnly) it.copy(isAudioOnly = true) else it }
+            }
+            val startIdx = entries.indexOfFirst { it.uri == video.uri }.coerceAtLeast(0)
+            playbackQueueManager.replaceQueue(
+                items = entries,
+                startIndex = startIdx,
+                contextTitle = matchingSeries.seriesName,
+                isSeriesQueue = true,
+            )
+        } else if (contextList.size > 1) {
+            val entries = contextList.map { item ->
+                item.toQueueItem().let { if (audioOnly) it.copy(isAudioOnly = true) else it }
+            }
+            val startIdx = entries.indexOfFirst { it.uri == video.uri }.coerceAtLeast(0)
+            playbackQueueManager.replaceQueue(
+                items = entries,
+                startIndex = startIdx,
+                contextTitle = contextTitle ?: video.folderName,
+                isSeriesQueue = isSeries,
+            )
+        } else {
+            val entry = video.toQueueItem().let { if (audioOnly) it.copy(isAudioOnly = true) else it }
+            playbackQueueManager.replaceQueue(
+                items = listOf(entry),
+                startIndex = 0,
+                contextTitle = contextTitle ?: video.folderName,
+                isSeriesQueue = isSeries,
+            )
+        }
+    }
+
+    fun enqueueVideoLast(video: VideoItem) {
+        val size = playbackQueueManager.enqueueLast(video.toQueueItem())
+        closeVideoMenu()
+        showBanner("ADDED TO PLAY QUEUE ($size)")
+    }
+
+    fun insertVideoNext(video: VideoItem) {
+        val pos = playbackQueueManager.insertNext(video.toQueueItem())
+        closeVideoMenu()
+        showBanner("INSERTED NEXT AT #$pos")
+    }
+
+    fun toggleVideoSeen(video: VideoItem) {
+        val targetSeen = !video.isWatched
+        viewModelScope.launch {
+            mediaRepository.markVideoSeen(video, targetSeen)
+            playbackQueueManager.syncItemState(video.uri, resumeMs = 0L, isWatched = targetSeen)
+            closeVideoMenu()
+            showBanner(if (targetSeen) "MARKED AS SEEN" else "MARKED AS NOT PLAYED")
+        }
+    }
+
+    fun toggleVideoFavorite(video: VideoItem) {
+        viewModelScope.launch {
+            val nowFav = mediaRepository.toggleFavorite(video.uri)
+            closeVideoMenu()
+            showBanner(if (nowFav) "ADDED TO FAVOURITES" else "REMOVED FROM FAVOURITES")
+        }
+    }
+
+    fun openInfoDialog(video: VideoItem) {
+        closeVideoMenu()
+        infoDialogUri.value = video.uri
+    }
+
+    fun closeInfoDialog() {
+        infoDialogUri.value = null
+    }
+
+    fun openPlaylistPicker(video: VideoItem) {
+        closeVideoMenu()
+        playlistPickerUri.value = video.uri
+    }
+
+    fun closePlaylistPicker() {
+        playlistPickerUri.value = null
+    }
+
+    fun addVideoToPlaylist(playlistId: Long, playlistName: String, video: VideoItem) {
+        viewModelScope.launch {
+            mediaRepository.addToPlaylist(playlistId, video.uri)
+            playlistPickerUri.value = null
+            showBanner("ADDED TO ${playlistName.uppercase()}")
+        }
+    }
+
+    fun createPlaylistAndAddVideo(name: String, video: VideoItem) {
+        viewModelScope.launch {
+            mediaRepository.createPlaylistAndAdd(name, video.uri)
+            playlistPickerUri.value = null
+            showBanner("CREATED PLAYLIST: ${name.trim().ifBlank { "My Playlist" }.uppercase()}")
+        }
+    }
+
+    fun createEmptyPlaylist(name: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            mediaRepository.createPlaylistAndAdd(name, null)
+            showBanner("CREATED PLAYLIST: ${name.trim().uppercase()}")
+        }
+    }
+
+    fun removeVideoFromPlaylist(playlistId: Long, uri: String) {
+        viewModelScope.launch {
+            mediaRepository.removeFromPlaylist(playlistId, uri)
+            showBanner("REMOVED FROM PLAYLIST")
+        }
+    }
+
+    fun deletePlaylist(playlistId: Long) {
+        viewModelScope.launch {
+            if (selectedPlaylistId.value == playlistId) {
+                selectedPlaylistId.value = null
+            }
+            mediaRepository.deletePlaylist(playlistId)
+            showBanner("PLAYLIST DELETED")
+        }
+    }
+
+    fun browseParentFolder(video: VideoItem) {
+        closeVideoMenu()
+        viewMode.value = LibraryViewMode.FOLDERS
+        selectedPlaylistId.value = null
+        selectedSeriesKey.value = null
+        selectedFolderPath.value = video.folderPath
+    }
+
+    fun requestDeleteConfirm(video: VideoItem) {
+        closeVideoMenu()
+        confirmDeleteUri.value = video.uri
+    }
+
+    fun dismissDeleteConfirm() {
+        confirmDeleteUri.value = null
+    }
+
+    fun onVideoDeletedFromDevice(video: VideoItem) {
+        viewModelScope.launch {
+            confirmDeleteUri.value = null
+            mediaRepository.cleanupDeletedVideo(video.uri)
+            playbackQueueManager.removeUri(video.uri)
+            showBanner("DELETED ${video.fileName}")
+        }
+    }
+
+    fun showBanner(message: String) {
+        statusBanner.value = message
+        bannerClearJob?.cancel()
+        bannerClearJob = viewModelScope.launch {
+            delay(2_200L)
+            statusBanner.value = null
+        }
+    }
+
     class Factory(
         private val mediaRepository: LocalMediaRepository,
         private val settingsRepository: SettingsRepository,
+        private val playbackQueueManager: PlaybackQueueManager,
         private val thumbnailLoader: VideoThumbnailLoader,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -375,6 +647,7 @@ class LibraryViewModel(
             return LibraryViewModel(
                 mediaRepository = mediaRepository,
                 settingsRepository = settingsRepository,
+                playbackQueueManager = playbackQueueManager,
                 thumbnailLoader = thumbnailLoader,
             ) as T
         }

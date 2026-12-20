@@ -13,6 +13,8 @@ class SeriesGrouperTest {
         fileName: String,
         folderName: String = "Download",
         modifiedSec: Long = 1000L + id,
+        resumePositionMs: Long = 0L,
+        isWatched: Boolean = false,
     ): VideoItem = VideoItem(
         id = id,
         uri = "content://media/external/video/media/$id",
@@ -28,6 +30,8 @@ class SeriesGrouperTest {
         height = 1080,
         mimeType = "video/x-matroska",
         extension = ".mkv",
+        resumePositionMs = resumePositionMs,
+        isWatched = isWatched,
     )
 
     @Test
@@ -96,5 +100,27 @@ class SeriesGrouperTest {
         assertFalse(meta!!.isExplicitSeries)
         assertTrue(SeriesGrouper.groupSeries(listOf(movie)).isEmpty())
         assertEquals("HEVC", SeriesGrouper.shortCodecTag("MPEG-H Part2/HEVC (H.265)"))
+    }
+
+    @Test
+    fun seriesResumeSkipsWatchedEpisodesAndPicksNextUnwatchedOrInProgress() {
+        val ep1 = fakeVideo(1, "Show.S01E01.mkv", isWatched = true)
+        val ep2 = fakeVideo(2, "Show.S01E02.mkv", isWatched = false, resumePositionMs = 0L)
+        val ep3 = fakeVideo(3, "Show.S01E03.mkv", isWatched = false, resumePositionMs = 45_000L)
+
+        val groupAll = SeriesGrouper.groupSeries(listOf(ep1, ep2, ep3)).first()
+        // Prefers in-progress ep3 over unwatched ep2 when resuming mid-series
+        assertEquals(ep3.uri, groupAll.resumeItem?.uri)
+
+        val groupFromStart = SeriesGrouper.groupSeries(
+            listOf(ep1, ep2, ep3.copy(resumePositionMs = 0L)),
+        ).first()
+        // Skips watched ep1 and advances cleanly to unwatched ep2
+        assertEquals(ep2.uri, groupFromStart.resumeItem?.uri)
+
+        val allWatched = SeriesGrouper.groupSeries(
+            listOf(ep1, ep2.copy(isWatched = true)),
+        ).first()
+        assertEquals(ep1.uri, allWatched.resumeItem?.uri)
     }
 }

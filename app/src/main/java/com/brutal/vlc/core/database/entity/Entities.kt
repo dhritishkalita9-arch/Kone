@@ -1,6 +1,8 @@
 package com.brutal.vlc.core.database.entity
 
 import androidx.room.Entity
+import androidx.room.ForeignKey
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Entity(tableName = "watch_history")
@@ -14,6 +16,7 @@ data class WatchHistoryEntity(
     val resolutionTag: String?,
     val codecTag: String?,
     val isNetwork: Boolean,
+    val isWatched: Boolean = false,
 )
 
 @Entity(tableName = "folder_preferences")
@@ -59,4 +62,37 @@ data class ExternalSubtitleEntity(
     val language: String,
     val isSecondary: Boolean = false,
     val delayMs: Long = 0L,
+)
+
+@Entity(tableName = "favorite_videos")
+data class FavoriteVideoEntity(
+    @PrimaryKey val uri: String,
+    val addedAtMs: Long = System.currentTimeMillis(),
+)
+
+@Entity(tableName = "playlists")
+data class PlaylistEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+    tableName = "playlist_items",
+    foreignKeys = [
+        ForeignKey(
+            entity = PlaylistEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["playlistId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("playlistId"), Index(value = ["playlistId", "mediaUri"], unique = true)],
+)
+data class PlaylistItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val playlistId: Long,
+    val mediaUri: String,
+    val orderIndex: Int,
+    val addedAtMs: Long = System.currentTimeMillis(),
 )

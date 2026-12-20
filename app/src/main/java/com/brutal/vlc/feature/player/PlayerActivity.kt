@@ -46,6 +46,8 @@ class PlayerActivity : ComponentActivity() {
             openSubtitlesRepository = container.openSubtitlesRepository,
             captureManager = container.mediaCaptureManager,
             settingsRepository = container.settingsRepository,
+            localMediaRepository = container.localMediaRepository,
+            playbackQueueManager = container.playbackQueueManager,
         )
     }
 
@@ -246,6 +248,7 @@ class PlayerActivity : ComponentActivity() {
         val folderPath = intent?.getStringExtra(EXTRA_FOLDER_PATH) ?: ""
         val startPosMs = intent?.getLongExtra(EXTRA_START_POSITION_MS, 0L) ?: 0L
         val audioOnly = intent?.getBooleanExtra(EXTRA_AUDIO_ONLY, false) ?: false
+        val openSheet = intent?.getStringExtra(EXTRA_OPEN_SHEET)
 
         viewModel.startPlayback(
             uri = targetUri,
@@ -253,6 +256,7 @@ class PlayerActivity : ComponentActivity() {
             folderPath = folderPath,
             explicitStartMs = startPosMs,
             audioOnly = audioOnly,
+            openSheet = openSheet,
         )
     }
 
@@ -283,6 +287,7 @@ class PlayerActivity : ComponentActivity() {
         const val EXTRA_FOLDER_PATH = "extra_folder_path"
         const val EXTRA_START_POSITION_MS = "extra_start_position_ms"
         const val EXTRA_AUDIO_ONLY = "extra_audio_only"
+        const val EXTRA_OPEN_SHEET = "extra_open_sheet"
 
         private const val ACTION_PIP_CONTROL = "com.brutal.vlc.PIP_CONTROL"
         private const val EXTRA_PIP_TYPE = "extra_pip_type"
@@ -297,6 +302,7 @@ class PlayerActivity : ComponentActivity() {
             folderPath: String? = null,
             startPositionMs: Long = 0L,
             audioOnly: Boolean = false,
+            openSheet: String? = null,
         ): Intent = Intent(context, PlayerActivity::class.java).apply {
             action = Intent.ACTION_VIEW
             data = uri
@@ -304,6 +310,7 @@ class PlayerActivity : ComponentActivity() {
             if (folderPath != null) putExtra(EXTRA_FOLDER_PATH, folderPath)
             putExtra(EXTRA_START_POSITION_MS, startPositionMs)
             putExtra(EXTRA_AUDIO_ONLY, audioOnly)
+            if (openSheet != null) putExtra(EXTRA_OPEN_SHEET, openSheet)
         }
     }
 }

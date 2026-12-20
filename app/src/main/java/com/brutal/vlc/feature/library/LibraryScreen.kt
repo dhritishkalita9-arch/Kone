@@ -1,13 +1,19 @@
 package com.brutal.vlc.feature.library
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,12 +37,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SwapVert
@@ -67,18 +79,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.brutal.vlc.R
 import com.brutal.vlc.core.model.ContinueWatchingItem
 import com.brutal.vlc.core.model.FolderGroup
 import com.brutal.vlc.core.model.FormatUtils
 import com.brutal.vlc.core.model.LibrarySortMode
+import com.brutal.vlc.core.model.PlaylistGroup
 import com.brutal.vlc.core.model.SeriesGroup
 import com.brutal.vlc.core.model.SeriesGrouper
 import com.brutal.vlc.core.model.VideoItem
 import com.brutal.vlc.core.playback.VideoThumbnailLoader
+import com.brutal.vlc.ui.theme.neoBrutalBox
 import com.brutal.vlc.ui.theme.BrutalColors
 import com.brutal.vlc.ui.theme.BrutalMonoStyles
 import com.brutal.vlc.ui.theme.BrutalTheme
@@ -93,12 +111,13 @@ import com.brutal.vlc.ui.theme.NeoTextField
 @Composable
 fun LibraryScreen(
     viewModel: LibraryViewModel,
-    onPlayMedia: (uri: Uri, title: String?, folderPath: String?, resumeMs: Long, audioOnly: Boolean) -> Unit,
+    onPlayMedia: (uri: Uri, title: String?, folderPath: String?, resumeMs: Long, audioOnly: Boolean, openSheet: String?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var pendingDeleteVideo by remember { mutableStateOf<VideoItem?>(null) }
 
     val requiredPermissions = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -141,7 +160,110 @@ fun LibraryScreen(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
-            onPlayMedia(uri, uri.lastPathSegment, null, 0L, false)
+            onPlayMedia(uri, uri.lastPathSegment, null, 0L, false, null)
+        }
+    }
+
+    val deleteIntentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val target = pendingDeleteVideo
+        pendingDeleteVideo = null
+        if (result.resultCode == Activity.RESULT_OK && target != null) {
+            viewModel.onVideoDeletedFromDevice(target)
+        }
+    }
+
+    fun launchVideo(
+        video: VideoItem,
+        contextList: List<VideoItem>,
+        contextTitle: String?,
+        isSeries: Boolean,
+        fromStart: Boolean = false,
+        audioOnly: Boolean = false,
+        openSheet: String? = null,
+    ) {
+        viewModel.prepareQueueForPlay(
+            video = video,
+            contextList = contextList,
+            contextTitle = contextTitle,
+            isSeries = isSeries,
+            audioOnly = audioOnly,
+        )
+        onPlayMedia(
+            Uri.parse(video.uri),
+            video.title,
+            video.folderPath,
+            if (fromStart) 0L else video.resumePositionMs,
+            audioOnly || video.isAudioOnly,
+            openSheet,
+        )
+    }
+
+    fun shareVideo(video: VideoItem) {
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = video.mimeType.ifBlank { "video/*" }
+            putExtra(Intent.EXTRA_STREAM, Uri.parse(video.uri))
+            putExtra(Intent.EXTRA_SUBJECT, video.title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(shareIntent, "Share ${video.title}"))
+        }.onFailure {
+            viewModel.showBanner("UNABLE TO SHARE FILE")
+        }
+    }
+
+    fun createShortcutForVideo(video: VideoItem) {
+        if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+            viewModel.showBanner("LAUNCHER DOES NOT SUPPORT SHORTCUTS")
+            return
+        }
+        val launchIntent = com.brutal.vlc.feature.player.PlayerActivity.createLaunchIntent(
+            context = context,
+            uri = Uri.parse(video.uri),
+            title = video.title,
+            folderPath = video.folderPath,
+            startPositionMs = 0L,
+            audioOnly = video.isAudioOnly,
+        )
+        val cachedBmp = viewModel.thumbnailLoader.getCached(video.uri)
+        val shortcut = ShortcutInfoCompat.Builder(context, "kone_vid_${video.id}")
+            .setShortLabel(video.title.take(24).ifBlank { "Kone Video" })
+            .setLongLabel(video.title.ifBlank { video.fileName })
+            .setIcon(IconCompat.createWithResource(context, R.mipmap.ic_launcher))
+            .setIntent(launchIntent)
+            .build()
+        val ok = runCatching {
+            ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+        }.getOrDefault(false)
+        if (ok) {
+            viewModel.showBanner("SHORTCUT SENT TO LAUNCHER")
+        } else {
+            viewModel.showBanner("COULD NOT PIN SHORTCUT")
+        }
+    }
+
+    fun executeDeleteVideo(video: VideoItem) {
+        val parsedUri = Uri.parse(video.uri)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val pending = MediaStore.createDeleteRequest(context.contentResolver, listOf(parsedUri))
+                pendingDeleteVideo = video
+                deleteIntentLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+            }.onFailure {
+                pendingDeleteVideo = null
+                viewModel.dismissDeleteConfirm()
+                viewModel.showBanner("DELETE FAILED: ${it.message ?: "Denied"}")
+            }
+        } else {
+            val rows = runCatching { context.contentResolver.delete(parsedUri, null, null) }.getOrDefault(0)
+            if (rows > 0) {
+                viewModel.onVideoDeletedFromDevice(video)
+            } else {
+                viewModel.dismissDeleteConfirm()
+                viewModel.showBanner("COULD NOT DELETE FILE")
+            }
         }
     }
 
@@ -167,11 +289,11 @@ fun LibraryScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    BackHandler(enabled = state.selectedSeries != null || state.selectedFolder != null) {
-        if (state.selectedSeries != null) {
-            viewModel.closeSeries()
-        } else {
-            viewModel.closeFolder()
+    BackHandler(enabled = state.selectedPlaylist != null || state.selectedSeries != null || state.selectedFolder != null) {
+        when {
+            state.selectedPlaylist != null -> viewModel.closePlaylist()
+            state.selectedSeries != null -> viewModel.closeSeries()
+            else -> viewModel.closeFolder()
         }
     }
 
@@ -181,6 +303,7 @@ fun LibraryScreen(
                 state = state,
                 onBackFolder = { viewModel.closeFolder() },
                 onBackSeries = { viewModel.closeSeries() },
+                onBackPlaylist = { viewModel.closePlaylist() },
                 onOpenFile = { openDocumentLauncher.launch(arrayOf("video/*", "audio/*", "*/*")) },
                 onOpenUrl = { viewModel.setStreamUrlDialogVisible(true) },
                 onOpenHidden = { viewModel.setHiddenFoldersSheetVisible(true) },
@@ -216,7 +339,7 @@ fun LibraryScreen(
                 )
             }
 
-            if (state.selectedSeries == null && state.selectedFolder == null) {
+            if (state.selectedSeries == null && state.selectedFolder == null && state.selectedPlaylist == null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -245,6 +368,13 @@ fun LibraryScreen(
                         onClick = { viewModel.setViewMode(LibraryViewMode.VIDEOS) },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     )
+                    NeoChip(
+                        text = "PLAYLISTS (${state.playlists.size})",
+                        selected = state.viewMode == LibraryViewMode.PLAYLISTS,
+                        selectedColor = BrutalTheme.colors.accentCyan,
+                        onClick = { viewModel.setViewMode(LibraryViewMode.PLAYLISTS) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    )
                 }
             }
 
@@ -266,12 +396,87 @@ fun LibraryScreen(
 
                 val selectedSeries = state.selectedSeries
                 val selectedFolder = state.selectedFolder
+                val selectedPlaylist = state.selectedPlaylist
 
                 when {
-                    selectedSeries != null -> {
-                        item(key = "series_stats") {
+                    selectedPlaylist != null -> {
+                        item(key = "playlist_actions") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (selectedPlaylist.items.isNotEmpty()) {
+                                    NeoButton(
+                                        text = "PLAY ALL (${selectedPlaylist.items.size})",
+                                        leadingIcon = Icons.Default.PlayArrow,
+                                        containerColor = BrutalTheme.colors.accentYellow,
+                                        onClick = {
+                                            launchVideo(
+                                                video = selectedPlaylist.items.first(),
+                                                contextList = selectedPlaylist.items,
+                                                contextTitle = selectedPlaylist.name,
+                                                isSeries = false,
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                NeoButton(
+                                    text = "DELETE PLAYLIST",
+                                    leadingIcon = Icons.Default.Delete,
+                                    containerColor = BrutalTheme.colors.accentPink,
+                                    onClick = { viewModel.deletePlaylist(selectedPlaylist.id) },
+                                )
+                            }
+                        }
+                        if (selectedPlaylist.items.isEmpty()) {
+                            item(key = "empty_pl") {
+                                NeoCard(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = "This playlist is empty. Tap the 3-dot menu on any video to add items here.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = BrutalTheme.colors.inkMuted,
+                                    )
+                                }
+                            }
+                        } else {
+                            items(
+                                items = selectedPlaylist.items,
+                                key = { "pl_item:${it.uri}" },
+                            ) { video ->
+                                VideoRowCard(
+                                    video = video,
+                                    thumbnailLoader = viewModel.thumbnailLoader,
+                                    onClick = {
+                                        launchVideo(
+                                            video = video,
+                                            contextList = selectedPlaylist.items,
+                                            contextTitle = selectedPlaylist.name,
+                                            isSeries = false,
+                                        )
+                                    },
+                                    onMoreClick = {
+                                        viewModel.openVideoMenu(
+                                            video = video,
+                                            contextList = selectedPlaylist.items,
+                                            contextTitle = selectedPlaylist.name,
+                                            isSeries = false,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    selectedSeries != null -> {
+                        val epList = state.filteredVideosInSelectedSeries
+                        item(key = "series_stats") {
+                            val watchedCount = selectedSeries.items.count { it.isWatched }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -281,9 +486,13 @@ fun LibraryScreen(
                                     selectedColor = BrutalTheme.colors.accentMint,
                                 )
                                 NeoChip(
-                                    text = "${selectedSeries.seasonCount} SEASON${if (selectedSeries.seasonCount == 1) "" else "S"}",
-                                    selected = true,
+                                    text = "$watchedCount/${selectedSeries.items.size} SEEN",
+                                    selected = watchedCount > 0,
                                     selectedColor = BrutalTheme.colors.accentYellow,
+                                )
+                                NeoChip(
+                                    text = "${selectedSeries.seasonCount} SEASON${if (selectedSeries.seasonCount == 1) "" else "S"}",
+                                    selected = false,
                                 )
                                 NeoChip(
                                     text = FormatUtils.formatFileSize(selectedSeries.totalSizeBytes),
@@ -293,22 +502,22 @@ fun LibraryScreen(
                         }
 
                         selectedSeries.resumeItem?.let { resumeEp ->
+                            val epIdx = selectedSeries.items.indexOfFirst { it.uri == resumeEp.uri }.coerceAtLeast(0)
                             item(key = "series_play_next") {
                                 NeoButton(
-                                    text = if (resumeEp.resumePositionMs > 0L) {
-                                        "RESUME: ${resumeEp.title}"
-                                    } else {
-                                        "PLAY EPISODE 1"
+                                    text = when {
+                                        resumeEp.resumePositionMs > 0L -> "RESUME EP ${epIdx + 1}: ${resumeEp.title}"
+                                        epIdx > 0 -> "PLAY NEXT: EP ${epIdx + 1}"
+                                        else -> "PLAY EPISODE 1"
                                     },
                                     leadingIcon = Icons.Default.PlayArrow,
                                     containerColor = BrutalTheme.colors.accentYellow,
                                     onClick = {
-                                        onPlayMedia(
-                                            Uri.parse(resumeEp.uri),
-                                            resumeEp.title,
-                                            resumeEp.folderPath,
-                                            resumeEp.resumePositionMs,
-                                            resumeEp.isAudioOnly,
+                                        launchVideo(
+                                            video = resumeEp,
+                                            contextList = selectedSeries.items,
+                                            contextTitle = selectedSeries.seriesName,
+                                            isSeries = true,
                                         )
                                     },
                                     modifier = Modifier.fillMaxWidth(),
@@ -317,19 +526,26 @@ fun LibraryScreen(
                         }
 
                         items(
-                            items = state.filteredVideosInSelectedSeries,
+                            items = epList,
                             key = { "series_ep:${it.uri}" },
                         ) { ep ->
                             VideoRowCard(
                                 video = ep,
                                 thumbnailLoader = viewModel.thumbnailLoader,
                                 onClick = {
-                                    onPlayMedia(
-                                        Uri.parse(ep.uri),
-                                        ep.title,
-                                        ep.folderPath,
-                                        ep.resumePositionMs,
-                                        ep.isAudioOnly,
+                                    launchVideo(
+                                        video = ep,
+                                        contextList = selectedSeries.items,
+                                        contextTitle = selectedSeries.seriesName,
+                                        isSeries = true,
+                                    )
+                                },
+                                onMoreClick = {
+                                    viewModel.openVideoMenu(
+                                        video = ep,
+                                        contextList = selectedSeries.items,
+                                        contextTitle = selectedSeries.seriesName,
+                                        isSeries = true,
                                     )
                                 },
                             )
@@ -396,12 +612,19 @@ fun LibraryScreen(
                                 video = video,
                                 thumbnailLoader = viewModel.thumbnailLoader,
                                 onClick = {
-                                    onPlayMedia(
-                                        Uri.parse(video.uri),
-                                        video.title,
-                                        video.folderPath,
-                                        video.resumePositionMs,
-                                        video.isAudioOnly,
+                                    launchVideo(
+                                        video = video,
+                                        contextList = state.selectedFolderLooseVideos,
+                                        contextTitle = selectedFolder.folderName,
+                                        isSeries = false,
+                                    )
+                                },
+                                onMoreClick = {
+                                    viewModel.openVideoMenu(
+                                        video = video,
+                                        contextList = state.selectedFolderLooseVideos,
+                                        contextTitle = selectedFolder.folderName,
+                                        isSeries = false,
                                     )
                                 },
                             )
@@ -456,15 +679,117 @@ fun LibraryScreen(
                                 video = video,
                                 thumbnailLoader = viewModel.thumbnailLoader,
                                 onClick = {
-                                    onPlayMedia(
-                                        Uri.parse(video.uri),
-                                        video.title,
-                                        video.folderPath,
-                                        video.resumePositionMs,
-                                        video.isAudioOnly,
+                                    launchVideo(
+                                        video = video,
+                                        contextList = state.allVideos,
+                                        contextTitle = "All Videos",
+                                        isSeries = false,
+                                    )
+                                },
+                                onMoreClick = {
+                                    viewModel.openVideoMenu(
+                                        video = video,
+                                        contextList = state.allVideos,
+                                        contextTitle = "All Videos",
+                                        isSeries = false,
                                     )
                                 },
                             )
+                        }
+                    }
+
+                    state.viewMode == LibraryViewMode.PLAYLISTS -> {
+                        item(key = "create_playlist_bar") {
+                            var newPlName by rememberSaveable { mutableStateOf("") }
+                            NeoCard(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    NeoTextField(
+                                        value = newPlName,
+                                        onValueChange = { newPlName = it },
+                                        placeholder = "New playlist name...",
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    NeoButton(
+                                        text = "NEW",
+                                        leadingIcon = Icons.Default.Add,
+                                        containerColor = BrutalTheme.colors.accentYellow,
+                                        enabled = newPlName.isNotBlank(),
+                                        onClick = {
+                                            viewModel.createEmptyPlaylist(newPlName)
+                                            newPlName = ""
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (state.favoriteVideos.isNotEmpty()) {
+                            item(key = "fav_header") {
+                                SectionHeader(
+                                    title = "FAVOURITES",
+                                    badge = "${state.favoriteVideos.size}",
+                                    badgeColor = BrutalTheme.colors.accentPink,
+                                )
+                            }
+                            items(
+                                items = state.favoriteVideos,
+                                key = { "fav:${it.uri}" },
+                            ) { video ->
+                                VideoRowCard(
+                                    video = video,
+                                    thumbnailLoader = viewModel.thumbnailLoader,
+                                    onClick = {
+                                        launchVideo(
+                                            video = video,
+                                            contextList = state.favoriteVideos,
+                                            contextTitle = "Favourites",
+                                            isSeries = false,
+                                        )
+                                    },
+                                    onMoreClick = {
+                                        viewModel.openVideoMenu(
+                                            video = video,
+                                            contextList = state.favoriteVideos,
+                                            contextTitle = "Favourites",
+                                            isSeries = false,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+
+                        item(key = "playlists_header") {
+                            SectionHeader(
+                                title = "CUSTOM PLAYLISTS",
+                                badge = "${state.playlists.size}",
+                                badgeColor = BrutalTheme.colors.accentCyan,
+                            )
+                        }
+
+                        if (state.playlists.isEmpty()) {
+                            item(key = "no_playlists") {
+                                NeoCard(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = "No playlists yet. Create one above or tap 3-dots on any video -> Add to playlist.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = BrutalTheme.colors.inkMuted,
+                                    )
+                                }
+                            }
+                        } else {
+                            items(
+                                items = state.playlists,
+                                key = { "pl:${it.id}" },
+                            ) { pl ->
+                                PlaylistRowCard(
+                                    playlist = pl,
+                                    onClick = { viewModel.openPlaylist(pl.id) },
+                                )
+                            }
                         }
                     }
 
@@ -490,13 +815,26 @@ fun LibraryScreen(
                                             item = cw,
                                             thumbnailLoader = viewModel.thumbnailLoader,
                                             onClick = {
-                                                onPlayMedia(
-                                                    Uri.parse(cw.uri),
-                                                    cw.title,
-                                                    cw.folderPath,
-                                                    cw.positionMs,
-                                                    false,
-                                                )
+                                                val matchVid = state.series
+                                                    .flatMap { it.items }
+                                                    .firstOrNull { it.uri == cw.uri }
+                                                if (matchVid != null) {
+                                                    launchVideo(
+                                                        video = matchVid.copy(resumePositionMs = cw.positionMs),
+                                                        contextList = emptyList(),
+                                                        contextTitle = null,
+                                                        isSeries = false,
+                                                    )
+                                                } else {
+                                                    onPlayMedia(
+                                                        Uri.parse(cw.uri),
+                                                        cw.title,
+                                                        cw.folderPath,
+                                                        cw.positionMs,
+                                                        false,
+                                                        null,
+                                                    )
+                                                }
                                             },
                                             onRemove = { viewModel.removeContinueWatching(cw.uri) },
                                         )
@@ -600,12 +938,19 @@ fun LibraryScreen(
                                     video = video,
                                     thumbnailLoader = viewModel.thumbnailLoader,
                                     onClick = {
-                                        onPlayMedia(
-                                            Uri.parse(video.uri),
-                                            video.title,
-                                            video.folderPath,
-                                            video.resumePositionMs,
-                                            video.isAudioOnly,
+                                        launchVideo(
+                                            video = video,
+                                            contextList = state.searchMatchedVideos,
+                                            contextTitle = "Search Results",
+                                            isSeries = false,
+                                        )
+                                    },
+                                    onMoreClick = {
+                                        viewModel.openVideoMenu(
+                                            video = video,
+                                            contextList = state.searchMatchedVideos,
+                                            contextTitle = "Search Results",
+                                            isSeries = false,
                                         )
                                     },
                                 )
@@ -737,10 +1082,137 @@ fun LibraryScreen(
                             onClick = {
                                 val trimmed = urlInput.trim()
                                 viewModel.setStreamUrlDialogVisible(false)
-                                onPlayMedia(Uri.parse(trimmed), trimmed, trimmed, 0L, false)
+                                onPlayMedia(Uri.parse(trimmed), trimmed, trimmed, 0L, false, null)
                             },
                         )
                     }
+                }
+            }
+        }
+
+        state.activeMenuVideo?.let { menuVideo ->
+            VideoOptionsSheet(
+                video = menuVideo,
+                playlistCountLabel = state.activeMenuList.size,
+                canBrowseParent = state.selectedFolder == null,
+                thumbnailLoader = viewModel.thumbnailLoader,
+                onPlay = {
+                    viewModel.closeVideoMenu()
+                    launchVideo(
+                        video = menuVideo,
+                        contextList = state.activeMenuList,
+                        contextTitle = state.activeMenuTitle,
+                        isSeries = state.activeMenuIsSeries,
+                    )
+                },
+                onPlayFromStart = {
+                    viewModel.closeVideoMenu()
+                    launchVideo(
+                        video = menuVideo,
+                        contextList = state.activeMenuList,
+                        contextTitle = state.activeMenuTitle,
+                        isSeries = state.activeMenuIsSeries,
+                        fromStart = true,
+                    )
+                },
+                onPlayAll = {
+                    viewModel.closeVideoMenu()
+                    launchVideo(
+                        video = menuVideo,
+                        contextList = state.activeMenuList,
+                        contextTitle = state.activeMenuTitle,
+                        isSeries = state.activeMenuIsSeries,
+                    )
+                },
+                onPlayAsAudio = {
+                    viewModel.closeVideoMenu()
+                    launchVideo(
+                        video = menuVideo,
+                        contextList = state.activeMenuList,
+                        contextTitle = state.activeMenuTitle,
+                        isSeries = state.activeMenuIsSeries,
+                        audioOnly = true,
+                    )
+                },
+                onAddToQueue = { viewModel.enqueueVideoLast(menuVideo) },
+                onInsertNext = { viewModel.insertVideoNext(menuVideo) },
+                onDownloadSubtitles = {
+                    viewModel.closeVideoMenu()
+                    launchVideo(
+                        video = menuVideo,
+                        contextList = state.activeMenuList,
+                        contextTitle = state.activeMenuTitle,
+                        isSeries = state.activeMenuIsSeries,
+                        openSheet = "SUBTITLES",
+                    )
+                },
+                onInformation = { viewModel.openInfoDialog(menuVideo) },
+                onAddToPlaylist = { viewModel.openPlaylistPicker(menuVideo) },
+                onToggleFavorite = { viewModel.toggleVideoFavorite(menuVideo) },
+                onToggleSeen = { viewModel.toggleVideoSeen(menuVideo) },
+                onBrowseParent = { viewModel.browseParentFolder(menuVideo) },
+                onCreateShortcut = {
+                    viewModel.closeVideoMenu()
+                    createShortcutForVideo(menuVideo)
+                },
+                onShare = {
+                    viewModel.closeVideoMenu()
+                    shareVideo(menuVideo)
+                },
+                onDelete = { viewModel.requestDeleteConfirm(menuVideo) },
+                onDismiss = { viewModel.closeVideoMenu() },
+            )
+        }
+
+        state.infoDialogVideo?.let { infoVid ->
+            MediaInfoDialog(
+                video = infoVid,
+                onDismiss = { viewModel.closeInfoDialog() },
+            )
+        }
+
+        state.playlistPickerVideo?.let { targetVid ->
+            PlaylistPickerSheet(
+                video = targetVid,
+                playlists = state.playlists,
+                onSelectPlaylist = { pl -> viewModel.addVideoToPlaylist(pl.id, pl.name, targetVid) },
+                onCreatePlaylist = { name -> viewModel.createPlaylistAndAddVideo(name, targetVid) },
+                onDismiss = { viewModel.closePlaylistPicker() },
+            )
+        }
+
+        state.confirmDeleteVideo?.let { delVid ->
+            DeleteConfirmDialog(
+                video = delVid,
+                onConfirm = { executeDeleteVideo(delVid) },
+                onDismiss = { viewModel.dismissDeleteConfirm() },
+            )
+        }
+
+        AnimatedVisibility(
+            visible = state.statusBanner != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
+            state.statusBanner?.let { msg ->
+                Box(
+                    modifier = Modifier
+                        .neoBrutalBox(
+                            backgroundColor = BrutalTheme.colors.accentYellow,
+                            borderColor = BrutalColors.PureBlack,
+                            shadowColor = BrutalColors.PureBlack,
+                            borderWidth = 2.dp,
+                        )
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text(
+                        text = msg,
+                        style = BrutalMonoStyles.CodecTag,
+                        color = BrutalColors.PureBlack,
+                    )
                 }
             }
         }
@@ -752,6 +1224,7 @@ private fun LibraryTopBar(
     state: LibraryUiState,
     onBackFolder: () -> Unit,
     onBackSeries: () -> Unit,
+    onBackPlaylist: () -> Unit,
     onOpenFile: () -> Unit,
     onOpenUrl: () -> Unit,
     onOpenHidden: () -> Unit,
@@ -761,6 +1234,7 @@ private fun LibraryTopBar(
 ) {
     val selectedSeries = state.selectedSeries
     val selectedFolder = state.selectedFolder
+    val selectedPlaylist = state.selectedPlaylist
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -772,7 +1246,33 @@ private fun LibraryTopBar(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.weight(1f),
         ) {
-            if (selectedSeries != null) {
+            if (selectedPlaylist != null) {
+                NeoIconButton(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back to playlists",
+                    onClick = onBackPlaylist,
+                    containerColor = BrutalTheme.colors.accentCyan,
+                    contentColor = BrutalColors.PureBlack,
+                    size = 38.dp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = selectedPlaylist.name.uppercase(),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = BrutalTheme.colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${selectedPlaylist.items.size} VIDEOS • ${FormatUtils.formatDuration(selectedPlaylist.totalDurationMs)}",
+                        style = BrutalMonoStyles.CodecTag,
+                        color = BrutalTheme.colors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else if (selectedSeries != null) {
                 NeoIconButton(
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back",
@@ -853,7 +1353,33 @@ private fun LibraryTopBar(
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (selectedSeries != null) {
+            if (selectedPlaylist != null) {
+                NeoIconButton(
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back to playlists",
+                    onClick = onBackPlaylist,
+                    containerColor = BrutalTheme.colors.accentCyan,
+                    contentColor = BrutalColors.PureBlack,
+                    size = 38.dp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text(
+                        text = selectedPlaylist.name.uppercase(),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = BrutalTheme.colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "${selectedPlaylist.items.size} VIDEOS • ${FormatUtils.formatDuration(selectedPlaylist.totalDurationMs)}",
+                        style = BrutalMonoStyles.CodecTag,
+                        color = BrutalTheme.colors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else if (selectedSeries != null) {
                 // Series view only shows refresh/sort when browsing
             } else if (selectedFolder != null) {
                 NeoIconButton(
@@ -1148,6 +1674,7 @@ private fun VideoRowCard(
     video: VideoItem,
     thumbnailLoader: VideoThumbnailLoader,
     onClick: () -> Unit,
+    onMoreClick: () -> Unit,
 ) {
     NeoCard(
         modifier = Modifier.fillMaxWidth(),
@@ -1172,6 +1699,15 @@ private fun VideoRowCard(
                         isAudio = video.isAudioOnly,
                         modifier = Modifier.fillMaxSize(),
                     )
+                    if (video.isWatched) {
+                        OverlayTag(
+                            text = "SEEN ✓",
+                            bg = BrutalTheme.colors.accentMint,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(4.dp),
+                        )
+                    }
                     OverlayTag(
                         text = FormatUtils.formatDuration(video.durationMs),
                         bg = BrutalColors.PureBlack,
@@ -1196,7 +1732,11 @@ private fun VideoRowCard(
                         overflow = TextOverflow.Ellipsis,
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         video.resolutionBadge?.let { res ->
                             NeoChip(
                                 text = res,
@@ -1216,9 +1756,23 @@ private fun VideoRowCard(
                             selected = false,
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                         )
+                        if (video.isFavorite) {
+                            Icon(
+                                imageVector = Icons.Default.Favorite,
+                                contentDescription = "Favourite",
+                                tint = BrutalTheme.colors.accentPink,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
 
-                    if (video.resumePositionMs > 0L) {
+                    if (video.isWatched) {
+                        Text(
+                            text = "SEEN",
+                            style = BrutalMonoStyles.CodecTag,
+                            color = BrutalTheme.colors.accentMint,
+                        )
+                    } else if (video.resumePositionMs > 0L) {
                         Text(
                             text = "RESUME @ ${FormatUtils.formatDuration(video.resumePositionMs)}",
                             style = BrutalMonoStyles.CodecTag,
@@ -1226,9 +1780,20 @@ private fun VideoRowCard(
                         )
                     }
                 }
+
+                Spacer(Modifier.width(4.dp))
+
+                NeoIconButton(
+                    icon = Icons.Default.MoreVert,
+                    contentDescription = "More options for ${video.title}",
+                    onClick = onMoreClick,
+                    size = 34.dp,
+                    iconSize = 18.dp,
+                    shadowOffset = 2.dp,
+                )
             }
 
-            if (video.resumePositionMs > 0L && video.durationMs > 0L) {
+            if (!video.isWatched && video.resumePositionMs > 0L && video.durationMs > 0L) {
                 BrutalProgressBar(
                     fraction = (video.resumePositionMs.toFloat() / video.durationMs.toFloat()).coerceIn(0f, 1f),
                     fillColor = BrutalTheme.colors.accentPink,
@@ -1239,7 +1804,53 @@ private fun VideoRowCard(
 }
 
 @Composable
-private fun AsyncVideoThumbnail(
+private fun PlaylistRowCard(
+    playlist: PlaylistGroup,
+    onClick: () -> Unit,
+) {
+    NeoCard(
+        modifier = Modifier.fillMaxWidth(),
+        onClick = onClick,
+        contentPadding = PaddingValues(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(46.dp)
+                    .background(BrutalTheme.colors.accentCyan)
+                    .border(2.dp, BrutalTheme.colors.border),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.QueueMusic,
+                    contentDescription = null,
+                    tint = BrutalColors.PureBlack,
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = playlist.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = BrutalTheme.colors.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${playlist.items.size} ITEMS • ${FormatUtils.formatDuration(playlist.totalDurationMs)}",
+                    style = BrutalMonoStyles.CodecTag,
+                    color = BrutalTheme.colors.inkMuted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AsyncVideoThumbnail(
     uriString: String,
     thumbnailLoader: VideoThumbnailLoader,
     isAudio: Boolean,

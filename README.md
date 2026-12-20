@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.1.0-FFE600?style=flat-square&labelColor=000000" alt="Version 1.1.0" />
+  <img src="https://img.shields.io/badge/version-1.2.0-FFE600?style=flat-square&labelColor=000000" alt="Version 1.2.0" />
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B%20(API%2026--35)-2EFF9B?style=flat-square&labelColor=000000" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/language-Kotlin%202.0-1E4DFF?style=flat-square&labelColor=000000" alt="Kotlin" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-FF5470?style=flat-square&labelColor=000000" alt="License GPL-3.0" />
@@ -42,11 +42,13 @@
 ## Features
 
 ### Library & Series Organization
-- **Folder-First + Series Views:** Browse by storage folders (`MediaStore` + SAF file picker), auto-grouped **TV Series & Shows** (`SeriesGrouper` parses season/episode tags and orders episodes numerically even when mixed in `Download/`), or all videos.
-- **Continue Watching Carousel:** Tracks resume position, duration progress bar, resolution, and codec badge locally via Room.
+- **Folder-First, Series & Playlists Views:** Browse by storage folders (`MediaStore` + SAF file picker), auto-grouped **TV Series & Shows** (`SeriesGrouper` parses season/episode tags and orders episodes numerically even when mixed in `Download/`), **Playlists & Favourites**, or all videos.
+- **Video Three-Dot (`⋮`) Action Menu:** Play, Play from start, Play all, Play as audio, Add to play queue, Insert next, Download subtitles, Information dialog, Add to playlist (with playlist creation), Favourites toggle, Mark as seen / not played, Browse parent folder, Create launcher shortcut, Share, and Delete.
+- **Seen Tracking & Continue Watching:** Automatically marks videos as seen when playback finishes (or manually from the `⋮` menu), shows `SEEN` badges and `X/Y SEEN` counts on series, hides finished items from Continue Watching, and advances series resume to the next unwatched episode.
 - **Folder Controls:** Respects `.nomedia` (toggleable), lets you hide/unhide folders, live-refreshes via `MediaStore` observer, and supports search + 5 sort modes (`A–Z`, `Recent`, `Longest`, `Largest`, `Most Files`).
 
 ### Touch-First Video Player (`LibVLC 3.6.5`)
+- **In-Player Episode Switcher & Autoplay Next:** Floating **EP X/Y** drawer button and **NEXT EP** button (plus **PREV EP / EPISODES / NEXT EP** inside More Tools) let you switch between any episode in a series or queued playlist anytime without exiting playback. Toggle **Autoplay Next Episode** ON/OFF in Settings, the Episode Drawer, or the end-of-episode Up-Next card (`4s` countdown when ON, manual **Play Next / Replay** card when OFF).
 - **Hold-for-2x with Slide Speed:** Long-press anywhere on the video canvas to jump to `2.0x` (configurable `1.5x–3.0x`) and slide horizontally to adjust speed smoothly.
 - **Speed Popover:** On-screen speed chip with `0.05x` step `-` / `+` buttons and quick presets (`0.75x`, `1.0x`, `1.25x`, `1.5x`, `2.0x`, range `0.25x–4.0x`).
 - **Smart Seek, Play/Pause & Scaling:** Double-tap center (`36%`) to toggle Play/Pause (or double-tap anywhere via Settings) and double-tap left/right sides (`32%`) to seek (`5s` / `10s` / `15s` / `30s` with tap-stacking), horizontal swipe scrub with live thumbnail preview, `-1F` / `+1F` frame-stepping while paused, pinch-to-zoom (`100%–400%`) + pan, and aspect modes (`FIT`, `FILL`, `16:9`, `4:3`, `1:1`, `ZOOM`).

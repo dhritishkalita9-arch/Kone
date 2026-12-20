@@ -9,6 +9,7 @@ import com.brutal.vlc.core.database.AppDatabase
 import com.brutal.vlc.core.datastore.SettingsRepository
 import com.brutal.vlc.core.playback.LibVlcPlaybackEngine
 import com.brutal.vlc.core.playback.MediaCaptureManager
+import com.brutal.vlc.core.playback.PlaybackQueueManager
 import com.brutal.vlc.core.playback.VideoThumbnailLoader
 
 /**
@@ -22,12 +23,15 @@ class AppContainer(context: Context) {
     val soundEngine: NeoSoundEngine by lazy { NeoSoundEngine(appContext) }
     val thumbnailLoader: VideoThumbnailLoader by lazy { VideoThumbnailLoader(appContext) }
     val playbackEngine: LibVlcPlaybackEngine by lazy { LibVlcPlaybackEngine(appContext) }
+    val playbackQueueManager: PlaybackQueueManager by lazy { PlaybackQueueManager() }
     val mediaCaptureManager: MediaCaptureManager by lazy { MediaCaptureManager(appContext) }
     val localMediaRepository: LocalMediaRepository by lazy {
         LocalMediaRepository(
             context = appContext,
             watchHistoryDao = database.watchHistoryDao(),
             folderPreferenceDao = database.folderPreferenceDao(),
+            favoriteDao = database.favoriteDao(),
+            playlistDao = database.playlistDao(),
             settingsRepository = settingsRepository,
         )
     }

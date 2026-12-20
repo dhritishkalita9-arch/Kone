@@ -213,6 +213,12 @@ fun SettingsScreen(
                         checked = s.pinchZoomEnabled,
                         onToggle = { viewModel.setPinchZoomEnabled(!s.pinchZoomEnabled) },
                     )
+                    SettingsToggleRow(
+                        title = "AUTOPLAY NEXT EPISODE",
+                        subtitle = "Auto-advance to the next episode or queued video on finish",
+                        checked = s.autoPlayNextInFolder,
+                        onToggle = { viewModel.setAutoPlayNextEpisode(!s.autoPlayNextInFolder) },
+                    )
 
                     Text(
                         text = "DOUBLE-TAP ACTION",

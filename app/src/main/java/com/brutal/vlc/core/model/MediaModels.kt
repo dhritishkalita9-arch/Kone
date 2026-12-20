@@ -19,6 +19,8 @@ data class VideoItem(
     val extension: String,
     val isAudioOnly: Boolean = false,
     val resumePositionMs: Long = 0L,
+    val isWatched: Boolean = false,
+    val isFavorite: Boolean = false,
 ) {
     val resolutionBadge: String?
         get() = when {
@@ -42,6 +44,14 @@ data class FolderGroup(
     val totalSizeBytes: Long,
     val previewUri: String?,
     val items: List<VideoItem>,
+)
+
+data class PlaylistGroup(
+    val id: Long,
+    val name: String,
+    val items: List<VideoItem>,
+    val totalDurationMs: Long,
+    val totalSizeBytes: Long,
 )
 
 data class ContinueWatchingItem(

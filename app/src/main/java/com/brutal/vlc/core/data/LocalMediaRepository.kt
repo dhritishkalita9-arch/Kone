@@ -9,15 +9,22 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import com.brutal.vlc.core.database.dao.FavoriteDao
 import com.brutal.vlc.core.database.dao.FolderPreferenceDao
+import com.brutal.vlc.core.database.dao.PlaylistDao
 import com.brutal.vlc.core.database.dao.WatchHistoryDao
+import com.brutal.vlc.core.database.entity.FavoriteVideoEntity
 import com.brutal.vlc.core.database.entity.FolderPreferenceEntity
+import com.brutal.vlc.core.database.entity.PlaylistEntity
+import com.brutal.vlc.core.database.entity.PlaylistItemEntity
+import com.brutal.vlc.core.database.entity.WatchHistoryEntity
 import com.brutal.vlc.core.datastore.AppSettings
 import com.brutal.vlc.core.datastore.SettingsRepository
 import com.brutal.vlc.core.model.ContinueWatchingItem
 import com.brutal.vlc.core.model.FolderGroup
 import com.brutal.vlc.core.model.LibrarySortMode
 import com.brutal.vlc.core.model.MediaExtensions
+import com.brutal.vlc.core.model.PlaylistGroup
 import com.brutal.vlc.core.model.SeriesGroup
 import com.brutal.vlc.core.model.SeriesGrouper
 import com.brutal.vlc.core.model.VideoItem
@@ -25,7 +32,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -33,6 +42,8 @@ import java.util.Locale
 data class LibrarySnapshot(
     val folders: List<FolderGroup> = emptyList(),
     val series: List<SeriesGroup> = emptyList(),
+    val playlists: List<PlaylistGroup> = emptyList(),
+    val favoriteVideos: List<VideoItem> = emptyList(),
     val allItems: List<VideoItem> = emptyList(),
     val continueWatching: List<ContinueWatchingItem> = emptyList(),
     val hiddenFolders: List<String> = emptyList(),
@@ -43,27 +54,58 @@ class LocalMediaRepository(
     private val context: Context,
     private val watchHistoryDao: WatchHistoryDao,
     private val folderPreferenceDao: FolderPreferenceDao,
+    private val favoriteDao: FavoriteDao,
+    private val playlistDao: PlaylistDao,
     private val settingsRepository: SettingsRepository,
 ) {
     private val scannedMedia = MutableStateFlow<List<VideoItem>>(emptyList())
     private val scanTrigger = MutableStateFlow(0)
 
+    private data class UserLibraryMeta(
+        val history: List<WatchHistoryEntity>,
+        val favoriteUris: List<String>,
+        val playlists: List<PlaylistEntity>,
+        val playlistItems: List<PlaylistItemEntity>,
+    )
+
+    private val userMetaFlow: Flow<UserLibraryMeta> = combine(
+        watchHistoryDao.observeAll(),
+        favoriteDao.observeAllUris(),
+        playlistDao.observeAllPlaylists(),
+        playlistDao.observeAllItems(),
+    ) { history, favUris, playlists, playlistItems ->
+        UserLibraryMeta(
+            history = history,
+            favoriteUris = favUris,
+            playlists = playlists,
+            playlistItems = playlistItems,
+        )
+    }
+
     fun observeLibrary(): Flow<LibrarySnapshot> {
         return combine(
             scannedMedia,
-            watchHistoryDao.observeAll(),
+            userMetaFlow,
             folderPreferenceDao.observeHiddenFolders(),
             settingsRepository.settings,
-        ) { items, historyList, hiddenFolders, settings ->
+        ) { items, meta, hiddenFolders, settings ->
             val hiddenSet = hiddenFolders.toHashSet()
-            val historyMap = historyList.associateBy { it.uri }
+            val historyMap = meta.history.associateBy { it.uri }
+            val favoriteSet = meta.favoriteUris.toHashSet()
 
             val visibleItems = items
                 .filter { it.folderPath !in hiddenSet }
                 .map { item ->
                     val hist = historyMap[item.uri]
-                    if (hist != null) item.copy(resumePositionMs = hist.positionMs) else item
+                    val watched = hist?.isWatched == true
+                    item.copy(
+                        resumePositionMs = if (hist != null && !watched) hist.positionMs else 0L,
+                        isWatched = watched,
+                        isFavorite = item.uri in favoriteSet,
+                    )
                 }
+
+            val itemByUri = visibleItems.associateBy { it.uri }
 
             val grouped = visibleItems
                 .groupBy { it.folderPath }
@@ -85,8 +127,23 @@ class LocalMediaRepository(
             val sortedFolders = sortFolders(grouped, settings.librarySortMode)
             val groupedSeries = SeriesGrouper.groupSeries(visibleItems, settings.librarySortMode)
 
-            val continueItems = historyList
-                .filter { it.folderPath !in hiddenSet && it.positionMs > 0L }
+            val playlistGroups = meta.playlists.map { pl ->
+                val plVideos = meta.playlistItems
+                    .filter { it.playlistId == pl.id }
+                    .mapNotNull { itemByUri[it.mediaUri] }
+                PlaylistGroup(
+                    id = pl.id,
+                    name = pl.name,
+                    items = plVideos,
+                    totalDurationMs = plVideos.sumOf { it.durationMs.coerceAtLeast(0L) },
+                    totalSizeBytes = plVideos.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+                )
+            }
+
+            val favorites = meta.favoriteUris.mapNotNull { itemByUri[it] }
+
+            val continueItems = meta.history
+                .filter { it.folderPath !in hiddenSet && !it.isWatched && it.positionMs > 0L }
                 .sortedByDescending { it.lastPlayedAtMs }
                 .take(20)
                 .map { entity ->
@@ -106,6 +163,8 @@ class LocalMediaRepository(
             LibrarySnapshot(
                 folders = sortedFolders,
                 series = groupedSeries,
+                playlists = playlistGroups,
+                favoriteVideos = favorites,
                 allItems = visibleItems,
                 continueWatching = continueItems,
                 hiddenFolders = hiddenFolders.sorted(),
@@ -178,6 +237,104 @@ class LocalMediaRepository(
 
     suspend fun removeContinueWatching(uri: String) = withContext(Dispatchers.IO) {
         watchHistoryDao.deleteByUri(uri)
+    }
+
+    suspend fun markVideoSeen(video: VideoItem, seen: Boolean) = withContext(Dispatchers.IO) {
+        val existing = watchHistoryDao.getByUri(video.uri)
+        if (existing != null) {
+            watchHistoryDao.updateWatchedFlag(video.uri, isWatched = seen, positionMs = 0L)
+        } else if (seen) {
+            watchHistoryDao.upsert(
+                WatchHistoryEntity(
+                    uri = video.uri,
+                    title = video.title,
+                    folderPath = video.folderPath,
+                    positionMs = 0L,
+                    durationMs = video.durationMs,
+                    lastPlayedAtMs = System.currentTimeMillis(),
+                    resolutionTag = video.resolutionBadge,
+                    codecTag = null,
+                    isNetwork = false,
+                    isWatched = true,
+                ),
+            )
+        }
+    }
+
+    suspend fun toggleFavorite(uri: String): Boolean = withContext(Dispatchers.IO) {
+        val currentlyFav = favoriteDao.isFavorite(uri)
+        if (currentlyFav) {
+            favoriteDao.deleteByUri(uri)
+            false
+        } else {
+            favoriteDao.upsert(FavoriteVideoEntity(uri = uri))
+            true
+        }
+    }
+
+    suspend fun createPlaylistAndAdd(name: String, uri: String? = null): Long = withContext(Dispatchers.IO) {
+        val trimmed = name.trim().ifBlank { "My Playlist" }
+        val id = playlistDao.insertPlaylist(PlaylistEntity(name = trimmed))
+        if (uri != null && id > 0L) {
+            val nextOrder = playlistDao.getMaxOrderIndex(id) + 1
+            playlistDao.insertItem(
+                PlaylistItemEntity(
+                    playlistId = id,
+                    mediaUri = uri,
+                    orderIndex = nextOrder,
+                ),
+            )
+        }
+        id
+    }
+
+    suspend fun addToPlaylist(playlistId: Long, uri: String) = withContext(Dispatchers.IO) {
+        val nextOrder = playlistDao.getMaxOrderIndex(playlistId) + 1
+        playlistDao.insertItem(
+            PlaylistItemEntity(
+                playlistId = playlistId,
+                mediaUri = uri,
+                orderIndex = nextOrder,
+            ),
+        )
+    }
+
+    suspend fun removeFromPlaylist(playlistId: Long, uri: String) = withContext(Dispatchers.IO) {
+        playlistDao.removeItem(playlistId, uri)
+    }
+
+    suspend fun deletePlaylist(playlistId: Long) = withContext(Dispatchers.IO) {
+        playlistDao.deletePlaylist(playlistId)
+    }
+
+    suspend fun cleanupDeletedVideo(uri: String) = withContext(Dispatchers.IO) {
+        scannedMedia.value = scannedMedia.value.filterNot { it.uri == uri }
+        watchHistoryDao.deleteByUri(uri)
+        favoriteDao.deleteByUri(uri)
+        playlistDao.deleteMediaFromAll(uri)
+    }
+
+    suspend fun ensureScannedAndFindSeries(uri: String): SeriesGroup? {
+        if (scannedMedia.value.isEmpty()) {
+            runCatching { refreshScan(settingsRepository.settings.first()) }
+        }
+        val items = scannedMedia.value
+        if (items.isEmpty()) return null
+        val historyMap = withContext(Dispatchers.IO) { watchHistoryDao.observeAll().first() }.associateBy { it.uri }
+        val hydrated = items.map { item ->
+            val h = historyMap[item.uri]
+            val watched = h?.isWatched == true
+            item.copy(
+                resumePositionMs = if (h != null && !watched) h.positionMs else 0L,
+                isWatched = watched,
+            )
+        }
+        val seriesList = SeriesGrouper.groupSeries(hydrated, LibrarySortMode.NAME_ASC)
+        return seriesList.firstOrNull { grp -> grp.items.any { it.uri == uri } }
+    }
+
+    suspend fun getPlaylistSummaryList(): List<Pair<Long, String>> = withContext(Dispatchers.IO) {
+        playlistDao.observeAllPlaylists().first().map { it.id to it.name }
     }
 
     suspend fun setSortMode(mode: LibrarySortMode) {

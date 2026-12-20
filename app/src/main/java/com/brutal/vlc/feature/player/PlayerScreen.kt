@@ -9,6 +9,8 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -72,6 +74,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -835,7 +838,8 @@ fun PlayerScreen(
 
         // 14. Reference-Styled Color-Blocked Neo-Brutalist HUD Controls Overlay
         AnimatedVisibility(
-            visible = state.hudVisible && !state.isLocked && !state.showLiveSubSyncBar,
+            visible = state.hudVisible && !state.isLocked && !state.showLiveSubSyncBar &&
+                !state.showEpisodeDrawer && !isInPipMode,
             enter = fadeIn(animationSpec = tween(140)),
             exit = fadeOut(animationSpec = tween(180)),
             modifier = Modifier.fillMaxSize(),
@@ -861,6 +865,48 @@ fun PlayerScreen(
                 .padding(top = 18.dp),
         ) {
             HoldSpeedBanner(activeSpeed = state.holdSpeedRate)
+        }
+
+        // 14C. Up-Next Autoplay Countdown / Episode Finished Card
+        val nextQueueItem = state.queue.nextItem
+        AnimatedVisibility(
+            visible = !state.isLocked && !isInPipMode && nextQueueItem != null &&
+                (state.upNextCountdownSec != null || state.endedNextPromptVisible),
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .displayCutoutPadding()
+                .padding(horizontal = 12.dp, vertical = if (state.hudVisible) 136.dp else 28.dp),
+        ) {
+            if (nextQueueItem != null) {
+                UpNextCountdownCard(
+                    nextItem = nextQueueItem,
+                    countdownSec = state.upNextCountdownSec,
+                    autoPlayNextEnabled = state.settings.autoPlayNextInFolder,
+                    onPlayNow = { viewModel.playNextEpisode() },
+                    onReplay = { viewModel.replayCurrentFromStart() },
+                    onToggleAutoPlayNext = { viewModel.toggleAutoPlayNextEpisode() },
+                    onDismiss = { viewModel.cancelUpNextPrompt() },
+                )
+            }
+        }
+
+        // 14D. In-Player Sliding Series Episodes / Play Queue Switcher Drawer
+        AnimatedVisibility(
+            visible = state.showEpisodeDrawer && !state.isLocked && !isInPipMode,
+            enter = slideInHorizontally(animationSpec = tween(220)) { it } + fadeIn(tween(160)),
+            exit = slideOutHorizontally(animationSpec = tween(200)) { it } + fadeOut(tween(140)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            EpisodeDrawerOverlay(
+                queue = state.queue,
+                autoPlayNextEnabled = state.settings.autoPlayNextInFolder,
+                onSelectIndex = { idx -> viewModel.switchToQueueIndex(idx) },
+                onToggleAutoPlayNext = { viewModel.toggleAutoPlayNextEpisode() },
+                onDismiss = { viewModel.closeEpisodeDrawer() },
+            )
         }
 
         // 15. Player Bottom Sheets
@@ -1425,7 +1471,7 @@ private fun PlayerHudOverlay(
                 )
             }
 
-            // 2. RIGHT-EDGE FLOATING CREAM ACTION CHIPS (Chapters, Shot, Clip, Tools — centered vertically!)
+            // 2. RIGHT-EDGE FLOATING ACTION CHIPS (Episodes, Next Ep, Chapters/Skip, Shot, Tools — centered vertically!)
             Column(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
@@ -1433,6 +1479,40 @@ private fun PlayerHudOverlay(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                val hasMultiQueue = state.queue.items.size > 1
+                if (hasMultiQueue) {
+                    val epIdx = (state.queue.currentIndex + 1).coerceAtLeast(1)
+                    NeoChip(
+                        text = if (state.queue.isSeriesQueue) {
+                            "EP $epIdx/${state.queue.items.size}"
+                        } else {
+                            "QUEUE $epIdx/${state.queue.items.size}"
+                        },
+                        selected = state.showEpisodeDrawer,
+                        selectedColor = BrutalColors.AcidYellow,
+                        unselectedColor = BrutalColors.AcidYellow,
+                        unselectedContentColor = BrutalColors.PureBlack,
+                        borderColor = BrutalColors.PureBlack,
+                        shadowColor = BrutalColors.PureBlack,
+                        leadingIcon = Icons.Default.VideoLibrary,
+                        onClick = { viewModel.toggleEpisodeDrawer() },
+                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp),
+                    )
+                }
+                if (state.queue.nextItem != null) {
+                    NeoChip(
+                        text = "NEXT EP",
+                        selected = false,
+                        unselectedColor = BrutalColors.ElectricMint,
+                        unselectedContentColor = BrutalColors.PureBlack,
+                        borderColor = BrutalColors.PureBlack,
+                        shadowColor = BrutalColors.PureBlack,
+                        leadingIcon = Icons.Default.SkipNext,
+                        onClick = { viewModel.playNextEpisode() },
+                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp),
+                    )
+                }
+
                 if (state.engine.chapters.isNotEmpty()) {
                     NeoChip(
                         text = "CHAPTERS",
@@ -1445,7 +1525,7 @@ private fun PlayerHudOverlay(
                         onClick = { viewModel.openSheet(PlayerSheet.CHAPTERS) },
                         contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp),
                     )
-                } else {
+                } else if (!hasMultiQueue) {
                     NeoChip(
                         text = "+${state.settings.quickSkipSeconds}S",
                         selected = false,
@@ -1470,17 +1550,19 @@ private fun PlayerHudOverlay(
                     contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp),
                 )
 
-                NeoChip(
-                    text = "CLIP",
-                    selected = false,
-                    unselectedColor = BrutalColors.WarmOffWhite,
-                    unselectedContentColor = BrutalColors.PureBlack,
-                    borderColor = BrutalColors.PureBlack,
-                    shadowColor = BrutalColors.PureBlack,
-                    leadingIcon = Icons.Default.ContentCut,
-                    onClick = onQuickTrim,
-                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp),
-                )
+                if (!hasMultiQueue) {
+                    NeoChip(
+                        text = "CLIP",
+                        selected = false,
+                        unselectedColor = BrutalColors.WarmOffWhite,
+                        unselectedContentColor = BrutalColors.PureBlack,
+                        borderColor = BrutalColors.PureBlack,
+                        shadowColor = BrutalColors.PureBlack,
+                        leadingIcon = Icons.Default.ContentCut,
+                        onClick = onQuickTrim,
+                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp),
+                    )
+                }
 
                 NeoChip(
                     text = "TOOLS",
@@ -2578,6 +2660,64 @@ private fun QuickToolsSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (state.queue.items.size > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    NeoButton(
+                        text = "PREV EP",
+                        leadingIcon = Icons.Default.SkipPrevious,
+                        containerColor = if (state.queue.previousItem != null) {
+                            BrutalColors.WarmOffWhite
+                        } else {
+                            BrutalColors.PlayerHudControl
+                        },
+                        enabled = state.queue.previousItem != null,
+                        onClick = {
+                            viewModel.closeSheet()
+                            viewModel.playPreviousEpisode()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    NeoButton(
+                        text = "EPISODES",
+                        leadingIcon = Icons.Default.VideoLibrary,
+                        containerColor = BrutalColors.AcidYellow,
+                        onClick = { viewModel.toggleEpisodeDrawer() },
+                        modifier = Modifier.weight(1f),
+                    )
+                    NeoButton(
+                        text = "NEXT EP",
+                        leadingIcon = Icons.Default.SkipNext,
+                        containerColor = if (state.queue.nextItem != null) {
+                            BrutalColors.ElectricMint
+                        } else {
+                            BrutalColors.PlayerHudControl
+                        },
+                        enabled = state.queue.nextItem != null,
+                        onClick = {
+                            viewModel.closeSheet()
+                            viewModel.playNextEpisode()
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                NeoChip(
+                    text = if (state.settings.autoPlayNextInFolder) {
+                        "AUTOPLAY NEXT EPISODE: ON"
+                    } else {
+                        "AUTOPLAY NEXT EPISODE: OFF"
+                    },
+                    selected = state.settings.autoPlayNextInFolder,
+                    selectedColor = BrutalColors.ElectricMint,
+                    unselectedColor = BrutalColors.PlayerHudControl,
+                    unselectedContentColor = BrutalColors.PureWhite,
+                    borderColor = BrutalColors.PureWhite,
+                    onClick = { viewModel.toggleAutoPlayNextEpisode() },
+                )
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NeoButton(
                     text = "SKIP +${state.settings.quickSkipSeconds}S",
