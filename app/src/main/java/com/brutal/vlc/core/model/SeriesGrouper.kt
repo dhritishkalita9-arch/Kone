@@ -20,6 +20,15 @@ data class SeriesGroup(
     val latestModifiedSec: Long,
     val previewUri: String?,
     val resumeItem: VideoItem?,
+    val watchedCount: Int = 0,
+    val progressFraction: Float = 0f,
+    val remainingDurationMs: Long = totalDurationMs,
+    val isMovieCollection: Boolean = false,
+)
+
+data class MovieLibraryResult(
+    val collections: List<SeriesGroup> = emptyList(),
+    val standaloneMovies: List<VideoItem> = emptyList(),
 )
 
 object SeriesGrouper {
@@ -81,6 +90,18 @@ object SeriesGrouper {
         "^(?:vid[-_ ]\\d|img[-_ ]\\d|pxl[-_ ]\\d|screen[-_ ]?\\d|screenrecord|dsc[-_ ]?\\d|ptv[-_ ]\\d|win[-_ ]\\d|km[-_ ]\\d)",
         RegexOption.IGNORE_CASE,
     )
+
+    private val movieReleaseHintRegex = Regex(
+        "(?:\\b(?:19\\d{2}|20\\d{2})\\b|bluray|bdrip|web[- ]?dl|webrip|hdrip|dvdrip|1080p|720p|2160p|4k|dual[- ]?audio|esubs?|msubs?)",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val movieSequelSuffixRegex = Regex(
+        "\\s+(?:part|pt\\.?|chapter|ch\\.?|vol(?:ume)?\\.?)\\s*(?:\\d+|one|two|three|four|five|six|vii?|viii|ix|x|i{1,3}|iv|v)\\s*$|\\s+(?:\\d|ii|iii|iv|vi{0,3})\\s*$",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val movieYearRegex = Regex("\\b(19\\d{2}|20\\d{2})\\b")
 
     fun parseEpisodeMeta(
         title: String,
@@ -216,8 +237,8 @@ object SeriesGrouper {
 
         val groups = ArrayList<SeriesGroup>()
         for ((key, pairs) in buckets) {
-            val hasExplicit = pairs.any { it.second.isExplicitSeries }
-            if (pairs.size < 2 && !hasExplicit) continue
+            // Strictly require >= 2 episodes so standalone movies with stray tags don't create fake 1-item series
+            if (pairs.size < 2) continue
 
             val sortedPairs = pairs.sortedWith(
                 compareBy<Pair<VideoItem, SeriesEpisodeMeta>>(
@@ -241,16 +262,14 @@ object SeriesGrouper {
                 ?.key ?: sortedPairs.first().second.displayTitle
 
             groups.add(
-                SeriesGroup(
+                buildGroupWithProgress(
                     seriesKey = key,
                     seriesName = displayName,
-                    items = orderedItems,
+                    orderedItems = orderedItems,
                     seasonCount = distinctSeasons,
-                    totalDurationMs = orderedItems.sumOf { it.durationMs.coerceAtLeast(0L) },
-                    totalSizeBytes = orderedItems.sumOf { it.sizeBytes.coerceAtLeast(0L) },
-                    latestModifiedSec = orderedItems.maxOfOrNull { it.dateModifiedSec } ?: 0L,
-                    previewUri = (inProgress ?: firstUnwatched ?: orderedItems.firstOrNull())?.uri,
+                    previewItem = inProgress ?: firstUnwatched ?: orderedItems.firstOrNull(),
                     resumeItem = inProgress ?: firstUnwatched ?: orderedItems.firstOrNull(),
+                    isMovieCollection = false,
                 ),
             )
         }
@@ -262,6 +281,144 @@ object SeriesGrouper {
             LibrarySortMode.SIZE_DESC -> groups.sortedByDescending { it.totalSizeBytes }
             LibrarySortMode.COUNT_DESC -> groups.sortedByDescending { it.items.size }
         }
+    }
+
+    private fun buildGroupWithProgress(
+        seriesKey: String,
+        seriesName: String,
+        orderedItems: List<VideoItem>,
+        seasonCount: Int,
+        previewItem: VideoItem?,
+        resumeItem: VideoItem?,
+        isMovieCollection: Boolean,
+    ): SeriesGroup {
+        var watchedCount = 0
+        var progressSum = 0.0
+        var remainingMs = 0L
+        var totalDurMs = 0L
+        for (ep in orderedItems) {
+            val dur = ep.durationMs.coerceAtLeast(0L)
+            totalDurMs += dur
+            when {
+                ep.isWatched -> {
+                    watchedCount++
+                    progressSum += 1.0
+                }
+                dur > 0L && ep.resumePositionMs > 1_500L -> {
+                    val frac = (ep.resumePositionMs.toDouble() / dur.toDouble()).coerceIn(0.0, 0.98)
+                    progressSum += frac
+                    remainingMs += (dur - ep.resumePositionMs).coerceAtLeast(0L)
+                }
+                else -> remainingMs += dur
+            }
+        }
+        val overallProgress = if (orderedItems.isEmpty()) {
+            0f
+        } else {
+            (progressSum / orderedItems.size.toDouble()).toFloat().coerceIn(0f, 1f)
+        }
+        return SeriesGroup(
+            seriesKey = seriesKey,
+            seriesName = seriesName,
+            items = orderedItems,
+            seasonCount = seasonCount,
+            totalDurationMs = totalDurMs,
+            totalSizeBytes = orderedItems.sumOf { it.sizeBytes.coerceAtLeast(0L) },
+            latestModifiedSec = orderedItems.maxOfOrNull { it.dateModifiedSec } ?: 0L,
+            previewUri = previewItem?.uri,
+            resumeItem = resumeItem,
+            watchedCount = watchedCount,
+            progressFraction = overallProgress,
+            remainingDurationMs = remainingMs,
+            isMovieCollection = isMovieCollection,
+        )
+    }
+
+    /**
+     * Organizes non-series feature-length movies (excluding camera/WhatsApp clips) into
+     * multi-movie franchise collections (e.g. Dune / Spider-Man) plus standalone movies.
+     */
+    fun groupMovies(
+        items: List<VideoItem>,
+        seriesGroups: List<SeriesGroup>,
+        sortMode: LibrarySortMode = LibrarySortMode.NAME_ASC,
+    ): MovieLibraryResult {
+        val seriesUris = seriesGroups.flatMapTo(HashSet()) { grp -> grp.items.map { it.uri } }
+        val candidates = items.filter { item ->
+            if (item.isAudioOnly || item.uri in seriesUris) return@filter false
+            val base = item.fileName.substringBeforeLast('.').ifBlank { item.title }
+            if (cameraOrJunkPrefixRegex.containsMatchIn(base)) return@filter false
+            val hasHint = movieReleaseHintRegex.containsMatchIn(base)
+            item.durationMs >= 1_500_000L || (hasHint && item.durationMs >= 600_000L)
+        }
+
+        val byFranchise = LinkedHashMap<String, MutableList<Pair<VideoItem, String>>>()
+        for (movie in candidates) {
+            val base = movie.fileName.substringBeforeLast('.').ifBlank { movie.title }
+                .replace('_', ' ')
+                .replace(Regex("(?<![Hh])\\.(?!26[45]\\b|1\\b)"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            val cleaned = cleanShowName(base)
+            val franchiseHead = cleaned
+                .replace(movieYearRegex, "")
+                .replace(movieSequelSuffixRegex, "")
+                .replace(Regex("\\s+"), " ")
+                .trim(' ', '-', '_', ':', '.', '—', '–')
+                .ifBlank { cleaned }
+            val key = franchiseHead.lowercase(Locale.US)
+                .replace(Regex("[^a-z0-9]+"), " ")
+                .trim()
+            if (key.length >= 2) {
+                byFranchise.getOrPut(key) { ArrayList() }.add(movie to franchiseHead)
+            }
+        }
+
+        val collections = ArrayList<SeriesGroup>()
+        val standalone = ArrayList<VideoItem>()
+        for ((key, pairs) in byFranchise) {
+            if (pairs.size >= 2) {
+                val ordered = pairs.map { it.first }.sortedWith(
+                    compareBy<VideoItem>(
+                        { movieYearRegex.find(it.fileName)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: Int.MAX_VALUE },
+                        { it.fileName.lowercase(Locale.US) },
+                    ),
+                )
+                val title = pairs.first().second
+                val active = ordered.firstOrNull { !it.isWatched && it.resumePositionMs > 0L }
+                    ?: ordered.firstOrNull { !it.isWatched }
+                    ?: ordered.first()
+                collections.add(
+                    buildGroupWithProgress(
+                        seriesKey = "movie:$key",
+                        seriesName = title,
+                        orderedItems = ordered,
+                        seasonCount = 1,
+                        previewItem = active,
+                        resumeItem = active,
+                        isMovieCollection = true,
+                    ),
+                )
+            } else {
+                standalone.add(pairs.first().first)
+            }
+        }
+
+        val sortedCollections = when (sortMode) {
+            LibrarySortMode.NAME_ASC -> collections.sortedBy { it.seriesName.lowercase(Locale.US) }
+            LibrarySortMode.DATE_DESC -> collections.sortedByDescending { it.latestModifiedSec }
+            LibrarySortMode.DURATION_DESC -> collections.sortedByDescending { it.totalDurationMs }
+            LibrarySortMode.SIZE_DESC -> collections.sortedByDescending { it.totalSizeBytes }
+            LibrarySortMode.COUNT_DESC -> collections.sortedByDescending { it.items.size }
+        }
+        val sortedStandalone = when (sortMode) {
+            LibrarySortMode.NAME_ASC -> standalone.sortedBy { it.title.lowercase(Locale.US) }
+            LibrarySortMode.DATE_DESC -> standalone.sortedByDescending { it.dateModifiedSec }
+            LibrarySortMode.DURATION_DESC -> standalone.sortedByDescending { it.durationMs }
+            LibrarySortMode.SIZE_DESC -> standalone.sortedByDescending { it.sizeBytes }
+            LibrarySortMode.COUNT_DESC -> standalone.sortedBy { it.title.lowercase(Locale.US) }
+        }
+        return MovieLibraryResult(collections = sortedCollections, standaloneMovies = sortedStandalone)
     }
 
     /**

@@ -123,4 +123,38 @@ class SeriesGrouperTest {
         ).first()
         assertEquals(ep1.uri, allWatched.resumeItem?.uri)
     }
+
+    @Test
+    fun singleFileWithEpisodeTagDoesNotCreateFakeSeriesAndComputesWholeSeriesProgress() {
+        val strayMovie = fakeVideo(50, "Solo.Feature.S01E01.1080p.WEB-DL.mkv")
+        assertTrue(SeriesGrouper.groupSeries(listOf(strayMovie)).isEmpty())
+
+        val ep1 = fakeVideo(1, "Alpha.S01E01.mkv", isWatched = true)
+        val ep2 = fakeVideo(2, "Alpha.S01E02.mkv", isWatched = false, resumePositionMs = 710_000L) // 50% of 1_420_000L
+        val ep3 = fakeVideo(3, "Alpha.S01E03.mkv", isWatched = false, resumePositionMs = 0L)
+        val ep4 = fakeVideo(4, "Alpha.S01E04.mkv", isWatched = false, resumePositionMs = 0L)
+
+        val grp = SeriesGrouper.groupSeries(listOf(ep1, ep2, ep3, ep4)).first()
+        assertEquals(1, grp.watchedCount)
+        assertEquals(0.375f, grp.progressFraction, 0.005f)
+        assertEquals(3_550_000L, grp.remainingDurationMs)
+    }
+
+    @Test
+    fun groupsMovieFranchisesAndSeparatesStandaloneMoviesFromShortClips() {
+        val dune1 = fakeVideo(10, "Dune (2021) 1080p BluRay.mkv").copy(durationMs = 9_300_000L)
+        val dune2 = fakeVideo(11, "Dune Part Two (2024) 1080p WEB-DL.mkv").copy(durationMs = 9_900_000L)
+        val solo = fakeVideo(12, "Arrival (2016) 1080p BluRay.mkv").copy(durationMs = 6_900_000L)
+        val waClip = fakeVideo(13, "VID-20261208-WA0082.mp4", folderName = "WhatsApp Video").copy(durationMs = 30_000L)
+
+        val series = SeriesGrouper.groupSeries(listOf(dune1, dune2, solo, waClip))
+        assertTrue(series.isEmpty())
+
+        val movies = SeriesGrouper.groupMovies(listOf(dune1, dune2, solo, waClip), series)
+        assertEquals(1, movies.collections.size)
+        assertTrue(movies.collections.first().isMovieCollection)
+        assertEquals(2, movies.collections.first().items.size)
+        assertEquals(1, movies.standaloneMovies.size)
+        assertEquals(solo.uri, movies.standaloneMovies.first().uri)
+    }
 }

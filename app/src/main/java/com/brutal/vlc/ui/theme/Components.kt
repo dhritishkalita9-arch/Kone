@@ -1,8 +1,10 @@
 package com.brutal.vlc.ui.theme
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -59,10 +61,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NeoCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     backgroundColor: Color = BrutalTheme.colors.surface,
     borderColor: Color = BrutalTheme.colors.border,
     shadowColor: Color = BrutalTheme.colors.shadow,
@@ -72,14 +76,20 @@ fun NeoCard(
     contentPadding: PaddingValues = PaddingValues(12.dp),
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val (interactionSource, isPressed) = rememberNeoPressInteraction(hapticOnPress = onClick != null)
-    val clickModifier = if (onClick != null) {
-        Modifier.neoClickable(
+    val interactive = onClick != null || onLongClick != null
+    val (interactionSource, isPressed) = rememberNeoPressInteraction(hapticOnPress = interactive)
+    val clickModifier = when {
+        onLongClick != null -> Modifier.combinedClickable(
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = { onClick?.invoke() },
+            onLongClick = onLongClick,
+        )
+        onClick != null -> Modifier.neoClickable(
             interactionSource = interactionSource,
             onClick = onClick,
         )
-    } else {
-        Modifier
+        else -> Modifier
     }
 
     Box(
@@ -93,7 +103,7 @@ fun NeoCard(
                 cornerRadius = cornerRadius,
                 shadowOffsetX = shadowOffset,
                 shadowOffsetY = shadowOffset,
-                isPressed = onClick != null && isPressed,
+                isPressed = interactive && isPressed,
             )
             .then(clickModifier)
             .padding(contentPadding),

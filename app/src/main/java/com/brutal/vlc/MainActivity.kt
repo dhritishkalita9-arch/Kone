@@ -4,6 +4,13 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,11 +43,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.brutal.vlc.BrutalVlcApp
 import com.brutal.vlc.core.datastore.AppSettings
-import com.brutal.vlc.core.ui.enableAdaptiveHighRefreshRate
+import com.brutal.vlc.core.ui.applyDisplayRefreshRate
 import com.brutal.vlc.feature.library.LibraryScreen
 import com.brutal.vlc.feature.library.LibraryViewModel
 import com.brutal.vlc.feature.network.NetworkScreen
@@ -69,15 +77,16 @@ enum class MainTab(
 
 class MainActivity : ComponentActivity() {
 
+    private var lastHighRefreshPref: Boolean = false
+
     override fun onResume() {
         super.onResume()
-        enableAdaptiveHighRefreshRate()
+        applyDisplayRefreshRate(lastHighRefreshPref)
         (application as BrutalVlcApp).container.appUpdateManager.refreshInstallPermissionState()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableAdaptiveHighRefreshRate()
         enableEdgeToEdge()
 
         val appContainer = (application as BrutalVlcApp).container
@@ -86,6 +95,17 @@ class MainActivity : ComponentActivity() {
             val settings by appContainer.settingsRepository.settings.collectAsStateWithLifecycle(
                 initialValue = AppSettings(),
             )
+
+            LaunchedEffect(settings.amoledDarkTheme) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.isAppearanceLightStatusBars = !settings.amoledDarkTheme
+                controller.isAppearanceLightNavigationBars = !settings.amoledDarkTheme
+            }
+
+            LaunchedEffect(settings.highRefreshRateEnabled) {
+                lastHighRefreshPref = settings.highRefreshRateEnabled
+                applyDisplayRefreshRate(settings.highRefreshRateEnabled)
+            }
 
             val libraryViewModel: LibraryViewModel = viewModel(
                 factory = LibraryViewModel.Factory(
@@ -134,39 +154,49 @@ class MainActivity : ComponentActivity() {
                             .statusBarsPadding()
                             .padding(innerPadding),
                     ) {
-                        when (selectedTab) {
-                            MainTab.LIBRARY -> LibraryScreen(
-                                viewModel = libraryViewModel,
-                                onPlayMedia = { uri, title, folderPath, resumeMs, audioOnly, openSheet ->
-                                    startActivity(
-                                        PlayerActivity.createLaunchIntent(
-                                            context = this@MainActivity,
-                                            uri = uri,
-                                            title = title,
-                                            folderPath = folderPath,
-                                            startPositionMs = resumeMs,
-                                            audioOnly = audioOnly,
-                                            openSheet = openSheet,
-                                        ),
-                                    )
-                                },
-                            )
-                            MainTab.NETWORK -> NetworkScreen(
-                                viewModel = networkViewModel,
-                                onPlayStream = { uri, title ->
-                                    startActivity(
-                                        PlayerActivity.createLaunchIntent(
-                                            context = this@MainActivity,
-                                            uri = uri,
-                                            title = title,
-                                            folderPath = "network://${uri.host.orEmpty()}",
-                                            startPositionMs = 0L,
-                                            audioOnly = false,
-                                        ),
-                                    )
-                                },
-                            )
-                            MainTab.SETTINGS -> SettingsScreen(viewModel = settingsViewModel)
+                        AnimatedContent(
+                            targetState = selectedTab,
+                            transitionSpec = {
+                                val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                                (fadeIn(tween(150)) + slideInHorizontally(tween(170)) { it / 8 * dir }) togetherWith
+                                    (fadeOut(tween(110)) + slideOutHorizontally(tween(140)) { -it / 10 * dir })
+                            },
+                            label = "mainTabTransition",
+                        ) { tab ->
+                            when (tab) {
+                                MainTab.LIBRARY -> LibraryScreen(
+                                    viewModel = libraryViewModel,
+                                    onPlayMedia = { uri, title, folderPath, resumeMs, audioOnly, openSheet ->
+                                        startActivity(
+                                            PlayerActivity.createLaunchIntent(
+                                                context = this@MainActivity,
+                                                uri = uri,
+                                                title = title,
+                                                folderPath = folderPath,
+                                                startPositionMs = resumeMs,
+                                                audioOnly = audioOnly,
+                                                openSheet = openSheet,
+                                            ),
+                                        )
+                                    },
+                                )
+                                MainTab.NETWORK -> NetworkScreen(
+                                    viewModel = networkViewModel,
+                                    onPlayStream = { uri, title ->
+                                        startActivity(
+                                            PlayerActivity.createLaunchIntent(
+                                                context = this@MainActivity,
+                                                uri = uri,
+                                                title = title,
+                                                folderPath = "network://${uri.host.orEmpty()}",
+                                                startPositionMs = 0L,
+                                                audioOnly = false,
+                                            ),
+                                        )
+                                    },
+                                )
+                                MainTab.SETTINGS -> SettingsScreen(viewModel = settingsViewModel)
+                            }
                         }
                     }
                 }

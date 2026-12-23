@@ -1,7 +1,12 @@
 package com.brutal.vlc.feature.settings
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +35,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,6 +44,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.brutal.vlc.BuildConfig
 import com.brutal.vlc.core.model.DecoderMode
 import com.brutal.vlc.core.model.DoubleTapMode
+import com.brutal.vlc.core.ui.AppIconManager
+import com.brutal.vlc.core.ui.AppIconVariant
 import com.brutal.vlc.core.update.UpdateCheckState
 import com.brutal.vlc.ui.theme.BrutalColors
 import com.brutal.vlc.ui.theme.BrutalMonoStyles
@@ -54,8 +64,10 @@ fun SettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val s = state.settings
+    val context = LocalContext.current
     var apiKeyDraft by remember { mutableStateOf(s.openSubtitlesApiKey) }
     var keySavedBanner by remember { mutableStateOf(false) }
+    var activeIcon by remember { mutableStateOf(AppIconManager.currentVariant(context)) }
 
     LaunchedEffect(s.openSubtitlesApiKey) {
         if (apiKeyDraft.isEmpty() && s.openSubtitlesApiKey.isNotEmpty()) {
@@ -112,6 +124,118 @@ fun SettingsScreen(
                         checked = s.uiSoundsEnabled,
                         onToggle = { viewModel.setUiSoundsEnabled(!s.uiSoundsEnabled) },
                     )
+                    SettingsToggleRow(
+                        title = "FORCE 120Hz HIGH REFRESH",
+                        subtitle = "Keep OFF for better battery life (uses adaptive 60Hz / OS mode)",
+                        checked = s.highRefreshRateEnabled,
+                        onToggle = { viewModel.setHighRefreshRateEnabled(!s.highRefreshRateEnabled) },
+                    )
+                    SettingsToggleRow(
+                        title = "BATTERY SAVER VIDEO SURFACE",
+                        subtitle = "Use hardware SurfaceView (cooler/lower GPU; disables zoom subtitle isolation)",
+                        checked = s.batterySaverSurfaceView,
+                        onToggle = { viewModel.setBatterySaverSurfaceView(!s.batterySaverSurfaceView) },
+                    )
+                }
+            }
+        }
+
+        // 1B. Dedicated App Icon Picker Feature (W2 Orange Glass default + Obsidian + W3 Flat)
+        item(key = "app_icon_picker") {
+            var iconStatusBanner by remember { mutableStateOf<String?>(null) }
+            NeoCard(modifier = Modifier.fillMaxWidth()) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SettingsSectionTitle("APP ICON PICKER")
+                        NeoChip(
+                            text = activeIcon.label,
+                            selected = true,
+                            selectedColor = BrutalTheme.colors.accentYellow,
+                        )
+                    }
+                    Text(
+                        text = "Choose any KONE icon below — it updates on your home screen automatically without reinstalling.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BrutalTheme.colors.inkMuted,
+                    )
+
+                    AppIconVariant.entries.forEach { variant ->
+                        val isSelected = activeIcon == variant
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    if (isSelected) BrutalTheme.colors.accentYellow else BrutalTheme.colors.surfaceAlt,
+                                )
+                                .border(
+                                    width = if (isSelected) 3.dp else 2.dp,
+                                    color = BrutalTheme.colors.border,
+                                )
+                                .clickable {
+                                    if (activeIcon != variant) {
+                                        activeIcon = variant
+                                        AppIconManager.applyVariant(context, variant)
+                                        viewModel.setAppIconCode(variant.code)
+                                        iconStatusBanner = "Switched to ${variant.label}. Your launcher will refresh shortly."
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Image(
+                                painter = painterResource(id = variant.previewRes),
+                                contentDescription = variant.label,
+                                modifier = Modifier.size(56.dp),
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = variant.label,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (isSelected) BrutalColors.PureBlack else BrutalTheme.colors.ink,
+                                    )
+                                    if (variant.isDefault) {
+                                        NeoChip(
+                                            text = "DEFAULT",
+                                            selected = true,
+                                            selectedColor = BrutalColors.BoostOrange,
+                                            contentPadding = PaddingValues(horizontal = 5.dp, vertical = 1.dp),
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = variant.description,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isSelected) BrutalColors.PureBlack else BrutalTheme.colors.inkMuted,
+                                )
+                            }
+                            NeoChip(
+                                text = if (isSelected) "ACTIVE" else "USE",
+                                selected = isSelected,
+                                selectedColor = BrutalTheme.colors.accentMint,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+
+                    iconStatusBanner?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = BrutalMonoStyles.CodecTag,
+                            color = BrutalTheme.colors.ink,
+                        )
+                    }
                 }
             }
         }
@@ -199,10 +323,22 @@ fun SettingsScreen(
                     }
 
                     SettingsToggleRow(
-                        title = "EDGE BRIGHTNESS & VOLUME (200%)",
-                        subtitle = "Left-edge vertical for brightness + Extra Dim; right-edge up to 200% boost",
+                        title = "EDGE BRIGHTNESS & VOLUME",
+                        subtitle = "Left-edge vertical for brightness + Extra Dim; right-edge 1% exact volume",
                         checked = s.edgeGesturesEnabled,
                         onToggle = { viewModel.setEdgeGesturesEnabled(!s.edgeGesturesEnabled) },
+                    )
+                    SettingsToggleRow(
+                        title = "LOCK TOUCH VOLUME SWIPE",
+                        subtitle = "Disable right-edge volume swipes (use hardware keys or fine -1%/+1%)",
+                        checked = s.volumeGestureLocked,
+                        onToggle = { viewModel.setVolumeGestureLocked(!s.volumeGestureLocked) },
+                    )
+                    SettingsToggleRow(
+                        title = "ALLOW VOLUME BOOST (>100%)",
+                        subtitle = "Keep OFF to cap volume cleanly at 100% with no distortion",
+                        checked = s.volumeBoostAllowed,
+                        onToggle = { viewModel.setVolumeBoostAllowed(!s.volumeBoostAllowed) },
                     )
                     SettingsToggleRow(
                         title = "HORIZONTAL THUMBNAIL SCRUB",

@@ -145,6 +145,7 @@ data class PlayerUiState(
     val showEpisodeDrawer: Boolean = false,
     val upNextCountdownSec: Int? = null,
     val endedNextPromptVisible: Boolean = false,
+    val shouldCloseOnComplete: Boolean = false,
 )
 
 class PlayerViewModel(
@@ -171,6 +172,12 @@ class PlayerViewModel(
     private var scrubFrameJob: Job? = null
     private var toastClearJob: Job? = null
     private var upNextCountdownJob: Job? = null
+    @Volatile
+    private var isActivityForeground: Boolean = true
+    private var volumeFracAccum: Float = 0f
+    private var lastAppliedStreamVol: Int = -1
+    private var lastPreparedScrubUri: String? = null
+    private var activeMediaUri: Uri? = null
 
     private var preHoldSpeed: Float = 1.0f
     private var doubleTapAccumSeconds: Int = 0
@@ -274,14 +281,19 @@ class PlayerViewModel(
             }
         }
 
-        // Periodic watch-history checkpoint every 5 seconds & high-refresh HUD seekbar poll when visible
+        // Adaptive low-battery polling: sleeps gently when paused/backgrounded/HUD hidden
         viewModelScope.launch {
-            var tickCount = 0
+            var lastSaveMs = System.currentTimeMillis()
             while (true) {
-                delay(80L)
                 val eng = engine.state.value
                 val st = internalState.value
-                if (eng.isPlaying && !st.isHoldSpeedActive &&
+                val delayMs = when {
+                    !eng.isPlaying -> 600L
+                    isActivityForeground && (st.hudVisible || st.showLiveSubSyncBar || st.subtitleConfig.primaryOverlayEnabled) -> 160L
+                    else -> 1_000L
+                }
+                delay(delayMs)
+                if (eng.isPlaying && !st.isHoldSpeedActive && isActivityForeground &&
                     (st.hudVisible || st.showLiveSubSyncBar || st.subtitleConfig.primaryOverlayEnabled)
                 ) {
                     val liveMs = engine.pollCurrentPositionMs()
@@ -289,22 +301,36 @@ class PlayerViewModel(
                         engine.seekSyncPositionEstimate(liveMs)
                     }
                 }
-                tickCount++
-                if (tickCount >= 62) {
-                    tickCount = 0
-                    if (eng.isPlaying) {
-                        persistWatchProgress()
-                    }
+                val nowMs = System.currentTimeMillis()
+                if (eng.isPlaying && nowMs - lastSaveMs >= 5_000L) {
+                    lastSaveMs = nowMs
+                    persistWatchProgress()
                 }
             }
         }
     }
 
-    private fun syncInitialSystemVolume() {
+    fun setActivityForeground(foreground: Boolean) {
+        isActivityForeground = foreground
+    }
+
+    fun isAudioOnlyActive(): Boolean = internalState.value.audioOnlyMode
+
+    fun syncSystemVolumeLive() {
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val pct = ((curVol.toFloat() / maxVol.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
-        internalState.update { it.copy(volumePercent = pct) }
+        val curPct = internalState.value.volumePercent
+        // Resync if hardware volume buttons changed the stream volume or we haven't synced yet
+        if (lastAppliedStreamVol < 0 || curVol != lastAppliedStreamVol || curPct <= 100 && kotlin.math.abs(((curVol.toFloat() / maxVol) * 100f).roundToInt() - curPct) > 7) {
+            lastAppliedStreamVol = curVol
+            val pct = ((curVol.toFloat() / maxVol.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+            volumeFracAccum = 0f
+            internalState.update { it.copy(volumePercent = pct) }
+        }
+    }
+
+    private fun syncInitialSystemVolume() {
+        syncSystemVolumeLive()
     }
 
     fun startPlayback(
@@ -314,6 +340,7 @@ class PlayerViewModel(
         explicitStartMs: Long,
         audioOnly: Boolean,
         openSheet: String? = null,
+        ignoreExplicitStart: Boolean = false,
     ) {
         val isNet = uri.scheme?.lowercase() in setOf(
             "http", "https", "rtsp", "rtmp", "rtp", "smb", "ftp", "ftps", "ftpes",
@@ -327,6 +354,12 @@ class PlayerViewModel(
         }
 
         upNextCountdownJob?.cancel()
+        activeMediaUri = uri
+        lastPreparedScrubUri = null
+        volumeFracAccum = 0f
+        engine.setEngineVolume(100)
+        syncSystemVolumeLive()
+
         internalState.update {
             it.copy(
                 title = title,
@@ -340,6 +373,7 @@ class PlayerViewModel(
                 showEpisodeDrawer = false,
                 upNextCountdownSec = null,
                 endedNextPromptVisible = false,
+                shouldCloseOnComplete = false,
                 activeSheet = requestedSheet,
                 speedMenuExpanded = false,
             )
@@ -364,8 +398,6 @@ class PlayerViewModel(
             }
         }
 
-        scrubExtractor.prepare(uri)
-
         viewModelScope.launch {
             val uriMatchesQueue = playbackQueueManager.setCurrentUri(uriString)
             val curQueue = playbackQueueManager.state.value
@@ -386,7 +418,7 @@ class PlayerViewModel(
             }
             val savedHistory = watchHistoryDao.getByUri(uriString)
             val resumeMs = when {
-                explicitStartMs > 0L -> explicitStartMs
+                !ignoreExplicitStart && explicitStartMs > 0L -> explicitStartMs
                 savedHistory != null && !savedHistory.isWatched && savedHistory.positionMs > 1500L -> {
                     savedHistory.positionMs
                 }
@@ -400,7 +432,8 @@ class PlayerViewModel(
             val speed = folderPref?.playbackSpeed?.coerceIn(0.25f, 4.0f) ?: 1.0f
             val voiceBoost = folderPref?.voiceBoostEnabled ?: false
 
-            pendingPreferredAudioTrackId = folderPref?.preferredAudioTrackId
+            // Guard against stale/disabled (-1) audio track IDs muting another movie in the same folder
+            pendingPreferredAudioTrackId = folderPref?.preferredAudioTrackId?.takeIf { it >= 0 }
             pendingPreferredSubTrackId = folderPref?.preferredSubtitleTrackId
             pendingSubtitlesEnabled = folderPref?.subtitlesEnabled ?: true
 
@@ -674,6 +707,12 @@ class PlayerViewModel(
     // --- Horizontal Swipe Scrub + Live Thumbnail Preview Box ---
     fun beginScrub() {
         val currentMs = engine.state.value.positionMs
+        // Prepare scrub frame decoder lazily only when the user actually scrubs (saves RAM & battery)
+        val uri = activeMediaUri
+        if (uri != null && lastPreparedScrubUri != uri.toString()) {
+            lastPreparedScrubUri = uri.toString()
+            scrubExtractor.prepare(uri)
+        }
         cancelHudAutoHide()
         internalState.update {
             it.copy(
@@ -1066,27 +1105,64 @@ class PlayerViewModel(
         scheduleEdgeMeterHide()
     }
 
-    // --- Right Edge Volume (0..200% boost) ---
-    fun adjustVolumeByDelta(deltaPercent: Float) {
-        if (!uiState.value.settings.edgeGesturesEnabled) return
-        val next = (internalState.value.volumePercent + deltaPercent).roundToInt().coerceIn(0, 200)
+    // --- Right Edge Volume (True 1% precision + Volume Lock + Optional >100% Boost) ---
+    fun setExactVolumePercent(targetPercent: Int, showMeter: Boolean = true) {
+        val maxAllowed = if (uiState.value.settings.volumeBoostAllowed) 200 else 100
+        val next = targetPercent.coerceIn(0, maxAllowed)
         val maxStream = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        if (next <= 100) {
-            val streamVol = ((next / 100f) * maxStream).roundToInt().coerceIn(0, maxStream)
-            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, streamVol, 0)
+        if (next == 0) {
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+            lastAppliedStreamVol = 0
             engine.setEngineVolume(100)
+        } else if (next <= 100) {
+            // Ceiling hardware notch + fine LibVLC sub-step trim gives real 1% volume accuracy (e.g. exact 30%)
+            val ceilStream = kotlin.math.ceil((next / 100.0) * maxStream).toInt().coerceIn(1, maxStream)
+            val hwPct = (ceilStream * 100.0) / maxStream
+            val trimVol = ((next / hwPct) * 100.0).roundToInt().coerceIn(0, 100)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, ceilStream, 0)
+            lastAppliedStreamVol = ceilStream
+            engine.setEngineVolume(trimVol)
         } else {
             audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxStream, 0)
+            lastAppliedStreamVol = maxStream
             engine.setEngineVolume(next)
         }
         internalState.update {
             it.copy(
                 volumePercent = next,
-                showVolumeMeter = true,
-                showBrightnessMeter = false,
+                showVolumeMeter = if (showMeter) true else it.showVolumeMeter,
+                showBrightnessMeter = if (showMeter) false else it.showBrightnessMeter,
             )
         }
-        scheduleEdgeMeterHide()
+        if (showMeter) scheduleEdgeMeterHide()
+    }
+
+    fun adjustVolumeByDelta(deltaPercent: Float) {
+        val settings = uiState.value.settings
+        if (!settings.edgeGesturesEnabled) return
+        if (settings.volumeGestureLocked) {
+            internalState.update { it.copy(showVolumeMeter = true, showBrightnessMeter = false) }
+            scheduleEdgeMeterHide()
+            return
+        }
+        volumeFracAccum += deltaPercent
+        val wholeStep = volumeFracAccum.toInt()
+        if (wholeStep == 0) return
+        volumeFracAccum -= wholeStep
+        setExactVolumePercent(internalState.value.volumePercent + wholeStep, showMeter = true)
+    }
+
+    fun nudgeVolumePercent(delta: Int) {
+        volumeFracAccum = 0f
+        setExactVolumePercent(internalState.value.volumePercent + delta, showMeter = true)
+    }
+
+    fun toggleVolumeGestureLock() {
+        viewModelScope.launch {
+            val next = !settingsRepository.settings.first().volumeGestureLocked
+            settingsRepository.setVolumeGestureLocked(next)
+            showToast(if (next) "VOLUME SWIPE LOCKED" else "VOLUME SWIPE UNLOCKED")
+        }
     }
 
     private fun scheduleEdgeMeterHide() {
@@ -1249,9 +1325,8 @@ class PlayerViewModel(
         persistWatchProgress(forceCompleted = true)
         val nextItem = playbackQueueManager.state.value.nextItem
         if (nextItem == null) {
-            showToast("Marked as seen")
-            internalState.update { it.copy(hudVisible = true) }
-            cancelHudAutoHide()
+            // Directly close back to Library instead of leaving a blank black screen
+            internalState.update { it.copy(shouldCloseOnComplete = true) }
             return
         }
         viewModelScope.launch {
@@ -1304,7 +1379,9 @@ class PlayerViewModel(
 
     fun selectAudioTrack(id: Int) {
         engine.selectAudioTrack(id)
-        saveFolderPreference { copy(preferredAudioTrackId = id) }
+        if (id >= 0) {
+            saveFolderPreference { copy(preferredAudioTrackId = id) }
+        }
     }
 
     fun selectSubtitleTrack(id: Int) {
@@ -1451,27 +1528,29 @@ class PlayerViewModel(
     }
 
     fun persistWatchProgress(forceCompleted: Boolean = false) {
-        val st = uiState.value
+        // Read live backing flows directly instead of WhileSubscribed uiState (which goes stale when idle in background)
+        val st = internalState.value
+        val eng = engine.state.value
         val uri = st.mediaUri
         if (uri.isBlank()) return
-        val duration = st.engine.durationMs
-        val rawPos = st.engine.positionMs
+        val duration = eng.durationMs
+        val rawPos = maxOf(eng.positionMs, engine.pollCurrentPositionMs())
         // Do not overwrite saved progress with empty 0/0 state after engine.stop() unless explicitly ended.
         if (!forceCompleted && duration <= 0L && rawPos <= 0L) return
         val finishedNow = forceCompleted ||
-            st.engine.hasEnded ||
+            eng.hasEnded ||
             (duration > 10_000L && rawPos >= (duration * 0.92f).toLong())
         val posToSave = if (finishedNow) 0L else rawPos
         val resTag = when {
-            st.engine.videoInfo.height >= 2160 -> "4K"
-            st.engine.videoInfo.height >= 1080 -> "1080P"
-            st.engine.videoInfo.height >= 720 -> "720P"
-            st.engine.videoInfo.height > 0 -> "${st.engine.videoInfo.height}P"
+            eng.videoInfo.height >= 2160 -> "4K"
+            eng.videoInfo.height >= 1080 -> "1080P"
+            eng.videoInfo.height >= 720 -> "720P"
+            eng.videoInfo.height > 0 -> "${eng.videoInfo.height}P"
             else -> null
         }
         val titleSnapshot = st.title
         val folderSnapshot = st.folderPath
-        val codecSnapshot = st.engine.videoInfo.codec.takeIf { it.isNotBlank() }
+        val codecSnapshot = eng.videoInfo.codec.takeIf { it.isNotBlank() }
         val isNetworkSnapshot = st.isNetwork
         val nowMs = System.currentTimeMillis()
         val persistScope = (appContext.applicationContext as? BrutalVlcApp)?.appIoScope

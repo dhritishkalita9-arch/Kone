@@ -42,6 +42,8 @@ import java.util.Locale
 data class LibrarySnapshot(
     val folders: List<FolderGroup> = emptyList(),
     val series: List<SeriesGroup> = emptyList(),
+    val movieCollections: List<SeriesGroup> = emptyList(),
+    val movies: List<VideoItem> = emptyList(),
     val playlists: List<PlaylistGroup> = emptyList(),
     val favoriteVideos: List<VideoItem> = emptyList(),
     val allItems: List<VideoItem> = emptyList(),
@@ -60,6 +62,8 @@ class LocalMediaRepository(
 ) {
     private val scannedMedia = MutableStateFlow<List<VideoItem>>(emptyList())
     private val scanTrigger = MutableStateFlow(0)
+    @Volatile
+    private var lastScanTimestampMs: Long = 0L
 
     private data class UserLibraryMeta(
         val history: List<WatchHistoryEntity>,
@@ -126,6 +130,7 @@ class LocalMediaRepository(
 
             val sortedFolders = sortFolders(grouped, settings.librarySortMode)
             val groupedSeries = SeriesGrouper.groupSeries(visibleItems, settings.librarySortMode)
+            val movieResult = SeriesGrouper.groupMovies(visibleItems, groupedSeries, settings.librarySortMode)
 
             val playlistGroups = meta.playlists.map { pl ->
                 val plVideos = meta.playlistItems
@@ -143,7 +148,7 @@ class LocalMediaRepository(
             val favorites = meta.favoriteUris.mapNotNull { itemByUri[it] }
 
             val continueItems = meta.history
-                .filter { it.folderPath !in hiddenSet && !it.isWatched && it.positionMs > 0L }
+                .filter { it.folderPath !in hiddenSet && !it.isWatched && it.positionMs > 1_500L }
                 .sortedByDescending { it.lastPlayedAtMs }
                 .take(20)
                 .map { entity ->
@@ -163,6 +168,8 @@ class LocalMediaRepository(
             LibrarySnapshot(
                 folders = sortedFolders,
                 series = groupedSeries,
+                movieCollections = movieResult.collections,
+                movies = movieResult.standaloneMovies,
                 playlists = playlistGroups,
                 favoriteVideos = favorites,
                 allItems = visibleItems,
@@ -173,7 +180,11 @@ class LocalMediaRepository(
         }.flowOn(Dispatchers.Default)
     }
 
-    suspend fun refreshScan(settings: AppSettings) = withContext(Dispatchers.IO) {
+    suspend fun refreshScan(settings: AppSettings, force: Boolean = true) = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        if (!force && scannedMedia.value.isNotEmpty() && nowMs - lastScanTimestampMs < 30_000L) {
+            return@withContext
+        }
         val noMediaCache = HashMap<String, Boolean>()
         val results = ArrayList<VideoItem>(256)
 
@@ -198,6 +209,7 @@ class LocalMediaRepository(
         }
 
         scannedMedia.value = results
+        lastScanTimestampMs = System.currentTimeMillis()
         scanTrigger.value++
     }
 

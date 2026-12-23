@@ -138,6 +138,26 @@ class SettingsViewModel(
         appUpdateManager.checkForUpdates(manual = true)
     }
 
+    fun setAppIconCode(code: String) = viewModelScope.launch {
+        settingsRepository.setAppIconCode(code)
+    }
+
+    fun setHighRefreshRateEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setHighRefreshRateEnabled(enabled)
+    }
+
+    fun setVolumeBoostAllowed(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setVolumeBoostAllowed(enabled)
+    }
+
+    fun setVolumeGestureLocked(locked: Boolean) = viewModelScope.launch {
+        settingsRepository.setVolumeGestureLocked(locked)
+    }
+
+    fun setBatterySaverSurfaceView(enabled: Boolean) = viewModelScope.launch {
+        settingsRepository.setBatterySaverSurfaceView(enabled)
+    }
+
     class Factory(
         private val settingsRepository: SettingsRepository,
         private val mediaRepository: LocalMediaRepository,

@@ -46,10 +46,9 @@
         android:allowBackup="true"
         android:enableOnBackInvokedCallback="true"
         android:hardwareAccelerated="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/ic_launcher_w2"
         android:label="@string/app_name"
-        android:largeHeap="true"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:roundIcon="@mipmap/ic_launcher_w2_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.BrutalVLC"
         android:usesCleartextTraffic="true"
@@ -60,18 +59,55 @@
             android:configChanges="smallestScreenSize|screenSize|uiMode|screenLayout|orientation|keyboardHidden|keyboard"
             android:exported="true"
             android:launchMode="singleTask"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- Selectable Launcher Icons (W2 Orange Glass primary default, Dark Obsidian & W3 Flat alternates) -->
+        <activity-alias
+            android:name=".MainActivityAliasW2"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_w2"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_w2_round"
+            android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasDark"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <activity-alias
+            android:name=".MainActivityAliasW3"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_w3"
+            android:label="@string/app_name"
+            android:roundIcon="@mipmap/ic_launcher_w3_round"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
 
         <activity
             android:name=".feature.player.PlayerActivity"
             android:configChanges="smallestScreenSize|screenSize|uiMode|screenLayout|orientation|navigation|keyboardHidden|keyboard"
             android:exported="true"
-            android:finishOnTaskLaunch="true"
             android:launchMode="singleTask"
             android:resizeableActivity="true"
             android:supportsPictureInPicture="true"

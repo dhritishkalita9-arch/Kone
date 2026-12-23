@@ -10,6 +10,7 @@ import android.view.SurfaceView
 import android.view.TextureView
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import com.brutal.vlc.BuildConfig
 import com.brutal.vlc.core.model.AspectMode
 import com.brutal.vlc.core.model.ChapterItem
 import com.brutal.vlc.core.model.DecoderMode
@@ -119,7 +120,8 @@ class LibVlcPlaybackEngine(
                     player.setTime(seekTarget, false)
                 }
                 val desiredRate = targetPlaybackSpeed
-                if (abs(player.rate - desiredRate) > 0.01f) {
+                // Avoid re-applying rate on startup when already playing at 1.0x (prevents AudioTrack dropouts)
+                if ((abs(desiredRate - 1.0f) > 0.01f) && abs(player.rate - desiredRate) > 0.01f) {
                     scheduleRateApply(desiredRate, 0L)
                 }
                 refreshMetadataAndTracks(player)
@@ -230,23 +232,21 @@ class LibVlcPlaybackEngine(
         detachAndReleaseInternal(clearUri = false)
         activeSmbV1 = smbForceV1
 
+        // Lightweight Android AudioTrack config matching official VLC defaults (no heavy soxr, no custom HAL session ID)
         val options = arrayListOf(
+            "--aout=audiotrack",
             "--audio-time-stretch",
-            "--audio-resampler", "soxr",
             "--avcodec-skiploopfilter", "1",
             "--avcodec-skip-frame", "0",
             "--avcodec-skip-idct", "0",
             "--subsdec-encoding=UTF-8",
         )
-        if (audioSessionId > 0) {
-            options.add("--audiotrack-session-id=$audioSessionId")
-        }
         if (smbForceV1) {
             options.add("--smb-force-v1")
         }
 
         val instance = LibVLC(context, options).apply {
-            setUserAgent("KONE", "KONE/1.0.0")
+            setUserAgent("KONE", "KONE/${BuildConfig.VERSION_NAME}")
         }
         val player = MediaPlayer(instance).apply {
             setEventListener(eventListener)
@@ -549,8 +549,9 @@ class LibVlcPlaybackEngine(
         }
 
         media.addOption(":network-caching=${networkCachingMs.coerceIn(200, 15000)}")
-        media.addOption(":file-caching=350")
-        media.addOption(":live-caching=1000")
+        // Match VLC's larger local buffer so complex MKV/5.1 audio tracks don't underrun into silence
+        media.addOption(":file-caching=1500")
+        media.addOption(":live-caching=1500")
         if (audioOnly) {
             media.addOption(":no-video")
         }
@@ -567,6 +568,7 @@ class LibVlcPlaybackEngine(
             loadMedia(
                 uri = uri,
                 decoderMode = _state.value.decoderMode,
+                networkCachingMs = activeNetworkCachingMs,
                 smbForceV1 = activeSmbV1,
                 startPositionMs = 0L,
                 audioOnly = activeAudioOnly,
@@ -622,9 +624,19 @@ class LibVlcPlaybackEngine(
         libVlc = null
         if (clearUri) {
             attachedLayout = null
+            attachedVideoTexture = null
+            attachedSubTexture = null
             attachedVideoSurface = null
             attachedSubSurface = null
             activeUri = null
+            _state.update {
+                it.copy(
+                    isPlaying = false,
+                    isPrepared = false,
+                    isBuffering = false,
+                    hasEnded = false,
+                )
+            }
         }
     }
 

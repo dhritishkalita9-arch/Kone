@@ -40,6 +40,11 @@ data class AppSettings(
     val uiSoundsEnabled: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val skippedUpdateTag: String = "",
+    val appIconCode: String = "w2_glass",
+    val highRefreshRateEnabled: Boolean = false,
+    val volumeBoostAllowed: Boolean = false,
+    val volumeGestureLocked: Boolean = false,
+    val batterySaverSurfaceView: Boolean = false,
 )
 
 class SettingsRepository(private val context: Context) {
@@ -67,6 +72,11 @@ class SettingsRepository(private val context: Context) {
         val UI_SOUNDS_ENABLED = booleanPreferencesKey("ui_sounds_enabled")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val SKIPPED_UPDATE_TAG = stringPreferencesKey("skipped_update_tag")
+        val APP_ICON_CODE = stringPreferencesKey("app_icon_code")
+        val HIGH_REFRESH_RATE = booleanPreferencesKey("high_refresh_rate")
+        val VOLUME_BOOST_ALLOWED = booleanPreferencesKey("volume_boost_allowed")
+        val VOLUME_GESTURE_LOCKED = booleanPreferencesKey("volume_gesture_locked")
+        val BATTERY_SAVER_SURFACE = booleanPreferencesKey("battery_saver_surface")
     }
 
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -95,6 +105,11 @@ class SettingsRepository(private val context: Context) {
             uiSoundsEnabled = prefs[Keys.UI_SOUNDS_ENABLED] ?: true,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             skippedUpdateTag = prefs[Keys.SKIPPED_UPDATE_TAG] ?: "",
+            appIconCode = prefs[Keys.APP_ICON_CODE] ?: "w2_glass",
+            highRefreshRateEnabled = prefs[Keys.HIGH_REFRESH_RATE] ?: false,
+            volumeBoostAllowed = prefs[Keys.VOLUME_BOOST_ALLOWED] ?: false,
+            volumeGestureLocked = prefs[Keys.VOLUME_GESTURE_LOCKED] ?: false,
+            batterySaverSurfaceView = prefs[Keys.BATTERY_SAVER_SURFACE] ?: false,
         )
     }
 
@@ -184,5 +199,25 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setSkippedUpdateTag(tag: String) {
         context.settingsDataStore.edit { it[Keys.SKIPPED_UPDATE_TAG] = tag.trim() }
+    }
+
+    suspend fun setAppIconCode(code: String) {
+        context.settingsDataStore.edit { it[Keys.APP_ICON_CODE] = code }
+    }
+
+    suspend fun setHighRefreshRateEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.HIGH_REFRESH_RATE] = enabled }
+    }
+
+    suspend fun setVolumeBoostAllowed(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.VOLUME_BOOST_ALLOWED] = enabled }
+    }
+
+    suspend fun setVolumeGestureLocked(locked: Boolean) {
+        context.settingsDataStore.edit { it[Keys.VOLUME_GESTURE_LOCKED] = locked }
+    }
+
+    suspend fun setBatterySaverSurfaceView(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.BATTERY_SAVER_SURFACE] = enabled }
     }
 }

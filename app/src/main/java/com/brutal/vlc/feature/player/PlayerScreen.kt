@@ -1,6 +1,7 @@
 package com.brutal.vlc.feature.player
 
 import android.net.Uri
+import android.view.SurfaceView
 import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -249,25 +250,39 @@ fun PlayerScreen(
                     }
                 }
 
-                AndroidView(
-                    factory = { ctx ->
-                        TextureView(ctx).also { tv ->
-                            videoTextureRef = tv
-                        }
-                    },
-                    modifier = Modifier
-                        .requiredSize(fittedW, fittedH)
-                        .graphicsLayer {
-                            scaleX = state.zoomScale
-                            scaleY = state.zoomScale
-                            translationX = state.panX
-                            translationY = state.panY
+                if (state.settings.batterySaverSurfaceView) {
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceView(ctx).also { sv ->
+                                viewModel.engine.attachVideoSurface(sv, null)
+                            }
                         },
-                    onRelease = {
-                        videoTextureRef = null
-                        viewModel.detachViews()
-                    },
-                )
+                        modifier = Modifier.requiredSize(fittedW, fittedH),
+                        onRelease = {
+                            viewModel.detachViews()
+                        },
+                    )
+                } else {
+                    AndroidView(
+                        factory = { ctx ->
+                            TextureView(ctx).also { tv ->
+                                videoTextureRef = tv
+                            }
+                        },
+                        modifier = Modifier
+                            .requiredSize(fittedW, fittedH)
+                            .graphicsLayer {
+                                scaleX = state.zoomScale
+                                scaleY = state.zoomScale
+                                translationX = state.panX
+                                translationY = state.panY
+                            },
+                        onRelease = {
+                            videoTextureRef = null
+                            viewModel.detachViews()
+                        },
+                    )
+                }
             }
         } else {
             AudioOnlyCanvasOverlay(
@@ -287,8 +302,8 @@ fun PlayerScreen(
             )
         }
 
-        // 3A. Detached LibVLC Native Subtitle TextureView (1:1 DAR — zero stretching, zoom-proof, lifts cleanly above HUD)
-        if (!state.audioOnlyMode) {
+        // 3A. Detached LibVLC Native Subtitle TextureView (skipped in SurfaceView battery saver mode)
+        if (!state.audioOnlyMode && !state.settings.batterySaverSurfaceView) {
             BoxWithConstraints(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
@@ -349,11 +364,20 @@ fun PlayerScreen(
                     .fillMaxSize()
                     .pointerInput(Unit) {
                         val touchSlop = viewConfig.touchSlop.coerceAtLeast(16f)
+                        val topSystemExcludePx = with(density) { 64.dp.toPx() }
+                        val bottomSystemExcludePx = with(density) { 48.dp.toPx() }
+                        val outerSideExcludePx = with(density) { 20.dp.toPx() }
+                        val pxPerOnePercentVol = with(density) { 5.5.dp.toPx() }.coerceAtLeast(8f)
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             val downX = down.position.x
+                            val downY = down.position.y
                             val widthF = canvasSize.width.toFloat().coerceAtLeast(1f)
                             val heightF = canvasSize.height.toFloat().coerceAtLeast(1f)
+                            val inSystemGestureZone = downY < topSystemExcludePx ||
+                                downY > heightF - bottomSystemExcludePx ||
+                                downX < outerSideExcludePx ||
+                                downX > widthF - outerSideExcludePx
 
                             var dragMode = ActiveDragMode.NONE
                             var movedBeyondSlop = false
@@ -445,10 +469,15 @@ fun PlayerScreen(
 
                                         dragMode = if (abs(totalDy) > abs(totalDx)) {
                                             when {
-                                                downX < widthF * 0.28f && latestState.settings.edgeGesturesEnabled -> {
+                                                !inSystemGestureZone &&
+                                                    downX < widthF * 0.18f &&
+                                                    latestState.settings.edgeGesturesEnabled -> {
                                                     ActiveDragMode.LEFT_BRIGHTNESS
                                                 }
-                                                downX > widthF * 0.72f && latestState.settings.edgeGesturesEnabled -> {
+                                                !inSystemGestureZone &&
+                                                    downX > widthF * 0.82f &&
+                                                    latestState.settings.edgeGesturesEnabled -> {
+                                                    viewModel.syncSystemVolumeLive()
                                                     ActiveDragMode.RIGHT_VOLUME
                                                 }
                                                 latestState.zoomScale > 1.04f -> ActiveDragMode.PAN_ZOOM
@@ -474,7 +503,7 @@ fun PlayerScreen(
                                             primary.consume()
                                         }
                                         ActiveDragMode.RIGHT_VOLUME -> {
-                                            val deltaVol = (-stepDelta.y / (heightF * 0.65f)) * 160f
+                                            val deltaVol = -stepDelta.y / pxPerOnePercentVol
                                             viewModel.adjustVolumeByDelta(deltaVol)
                                             primary.consume()
                                         }
@@ -781,7 +810,10 @@ fun PlayerScreen(
                 .displayCutoutPadding()
                 .padding(end = 30.dp),
         ) {
-            EdgeVolumeMeter(volumePercent = state.volumePercent)
+            EdgeVolumeMeter(
+                volumePercent = state.volumePercent,
+                isLocked = state.settings.volumeGestureLocked,
+            )
         }
 
         // 11. Live Scrub Thumbnail Preview Box
@@ -1025,9 +1057,13 @@ private fun EdgeBrightnessMeter(brightness: Float) {
 }
 
 @Composable
-private fun EdgeVolumeMeter(volumePercent: Int) {
+private fun EdgeVolumeMeter(
+    volumePercent: Int,
+    isLocked: Boolean = false,
+) {
     val isBoosted = volumePercent > 100
     val accent = when {
+        isLocked -> BrutalColors.AcidYellow
         volumePercent >= 150 -> BrutalColors.PunchPink
         isBoosted -> BrutalColors.BoostOrange
         else -> BrutalColors.ElectricMint
@@ -1039,8 +1075,12 @@ private fun EdgeVolumeMeter(volumePercent: Int) {
     }
 
     EdgeVerticalGauge(
-        icon = Icons.AutoMirrored.Filled.VolumeUp,
-        label = if (isBoosted) "BOOST" else "VOL",
+        icon = if (isLocked) Icons.Default.Lock else Icons.AutoMirrored.Filled.VolumeUp,
+        label = when {
+            isLocked -> "LOCKED"
+            isBoosted -> "BOOST"
+            else -> "VOL"
+        },
         valueText = "$volumePercent%",
         fraction = fraction,
         fillColor = accent,
@@ -2503,6 +2543,68 @@ private fun AudioFxSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // Exact 1%-precision Volume Control + Swipe Lock
+            NeoCard(
+                modifier = Modifier.fillMaxWidth(),
+                backgroundColor = BrutalColors.PlayerHudControl,
+                borderColor = BrutalColors.PureWhite,
+                contentPadding = PaddingValues(10.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "EXACT VOLUME // ${state.volumePercent}%",
+                            style = BrutalMonoStyles.CodecTag,
+                            color = BrutalColors.ElectricMint,
+                        )
+                        NeoChip(
+                            text = if (state.settings.volumeGestureLocked) "SWIPE LOCKED" else "LOCK SWIPE",
+                            selected = state.settings.volumeGestureLocked,
+                            selectedColor = BrutalColors.AcidYellow,
+                            unselectedColor = BrutalColors.PlayerHudSurface,
+                            unselectedContentColor = BrutalColors.PureWhite,
+                            borderColor = BrutalColors.PureWhite,
+                            leadingIcon = if (state.settings.volumeGestureLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                            onClick = { viewModel.toggleVolumeGestureLock() },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        NeoButton(
+                            text = "-5%",
+                            containerColor = BrutalColors.WarmOffWhite,
+                            onClick = { viewModel.nudgeVolumePercent(-5) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        NeoButton(
+                            text = "-1%",
+                            containerColor = BrutalColors.AcidYellow,
+                            onClick = { viewModel.nudgeVolumePercent(-1) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        NeoButton(
+                            text = "+1%",
+                            containerColor = BrutalColors.AcidYellow,
+                            onClick = { viewModel.nudgeVolumePercent(+1) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        NeoButton(
+                            text = "+5%",
+                            containerColor = BrutalColors.ElectricMint,
+                            onClick = { viewModel.nudgeVolumePercent(+5) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
             NeoCard(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = { viewModel.toggleVoiceBoost() },

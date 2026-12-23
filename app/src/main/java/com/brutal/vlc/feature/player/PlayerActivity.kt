@@ -11,6 +11,9 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.drawable.Icon
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,7 +23,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,7 +33,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.brutal.vlc.BrutalVlcApp
-import com.brutal.vlc.core.ui.enableAdaptiveHighRefreshRate
+import com.brutal.vlc.core.ui.applyDisplayRefreshRate
 import com.brutal.vlc.ui.theme.BrutalVlcTheme
 
 class PlayerActivity : ComponentActivity() {
@@ -52,6 +54,39 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private var isInPipMode by mutableStateOf(false)
+    private lateinit var audioManager: AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var resumeOnAudioFocusGain: Boolean = false
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        val eng = viewModel.engine
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, -> {
+                if (eng.state.value.isPlaying) {
+                    resumeOnAudioFocusGain = (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+                    eng.pause()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                // Keep playback active cleanly; system ducks transient sounds automatically
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (resumeOnAudioFocusGain && !eng.state.value.isPlaying) {
+                    resumeOnAudioFocusGain = false
+                    eng.play()
+                }
+            }
+        }
+    }
+
+    private val noisyAudioReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                viewModel.engine.pause()
+            }
+        }
+    }
 
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -69,7 +104,7 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableAdaptiveHighRefreshRate()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         enableImmersiveMode()
         ContextCompat.registerReceiver(
             this,
@@ -77,10 +112,32 @@ class PlayerActivity : ComponentActivity() {
             IntentFilter(ACTION_PIP_CONTROL),
             ContextCompat.RECEIVER_NOT_EXPORTED,
         )
-        handlePlaybackIntent(intent)
+        ContextCompat.registerReceiver(
+            this,
+            noisyAudioReceiver,
+            IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        // On process-death recreation, let Room's latest saved position beat any stale launch Intent extra
+        handlePlaybackIntent(intent, ignoreExplicitStart = savedInstanceState != null)
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+            LaunchedEffect(uiState.settings.highRefreshRateEnabled) {
+                applyDisplayRefreshRate(uiState.settings.highRefreshRateEnabled)
+            }
+
+            LaunchedEffect(uiState.shouldCloseOnComplete) {
+                if (uiState.shouldCloseOnComplete && !isFinishing) {
+                    viewModel.persistWatchProgress(forceCompleted = true)
+                    if (!uiState.audioOnlyMode) {
+                        abandonVideoAudioFocus()
+                        viewModel.engine.release()
+                    }
+                    finish()
+                }
+            }
 
             LaunchedEffect(uiState.brightnessLevel) {
                 val lp = window.attributes
@@ -94,6 +151,7 @@ class PlayerActivity : ComponentActivity() {
 
             LaunchedEffect(uiState.engine.isPlaying) {
                 if (uiState.engine.isPlaying) {
+                    requestVideoAudioFocus()
                     window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -111,15 +169,6 @@ class PlayerActivity : ComponentActivity() {
                 }
             }
 
-            DisposableEffect(Unit) {
-                onDispose {
-                    viewModel.persistWatchProgress()
-                    if (!isChangingConfigurations && !uiState.audioOnlyMode) {
-                        viewModel.engine.pause()
-                    }
-                }
-            }
-
             BrutalVlcTheme(darkTheme = true, hudMode = true) {
                 PlayerScreen(
                     state = uiState,
@@ -127,7 +176,10 @@ class PlayerActivity : ComponentActivity() {
                     isInPipMode = isInPipMode,
                     onBack = {
                         viewModel.persistWatchProgress()
-                        viewModel.engine.stop()
+                        if (!uiState.audioOnlyMode) {
+                            abandonVideoAudioFocus()
+                            viewModel.engine.release()
+                        }
                         finish()
                     },
                     onEnterPip = { enterPipIfSupported() },
@@ -140,27 +192,71 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onDestroy() {
         runCatching { unregisterReceiver(pipReceiver) }
+        runCatching { unregisterReceiver(noisyAudioReceiver) }
+        if (isFinishing && !isChangingConfigurations && !viewModel.isAudioOnlyActive()) {
+            abandonVideoAudioFocus()
+            viewModel.engine.release()
+        }
         super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handlePlaybackIntent(intent)
+        handlePlaybackIntent(intent, ignoreExplicitStart = false)
     }
 
     override fun onResume() {
         super.onResume()
-        enableAdaptiveHighRefreshRate()
+        viewModel.setActivityForeground(true)
+        viewModel.syncSystemVolumeLive()
+        applyDisplayRefreshRate(viewModel.uiState.value.settings.highRefreshRateEnabled)
     }
 
     override fun onPause() {
         super.onPause()
+        viewModel.setActivityForeground(false)
         viewModel.persistWatchProgress()
-        val ui = viewModel.uiState.value
-        val leavingWithoutPipOrAudio = !isInPictureInPictureMode && !isInPipMode && !ui.audioOnlyMode
+        val leavingWithoutPipOrAudio = !isInPictureInPictureMode && !isInPipMode && !viewModel.isAudioOnlyActive()
         if (leavingWithoutPipOrAudio && !isChangingConfigurations) {
             viewModel.engine.pause()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.persistWatchProgress()
+    }
+
+    private fun requestVideoAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build(),
+                )
+                .setOnAudioFocusChangeListener(audioFocusListener)
+                .build()
+                .also { audioFocusRequest = it }
+            audioManager.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                audioFocusListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN,
+            )
+        }
+    }
+
+    private fun abandonVideoAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(audioFocusListener)
         }
     }
 
@@ -240,7 +336,7 @@ class PlayerActivity : ComponentActivity() {
         )
     }
 
-    private fun handlePlaybackIntent(intent: Intent?) {
+    private fun handlePlaybackIntent(intent: Intent?, ignoreExplicitStart: Boolean) {
         val targetUri = resolveTargetUri(intent) ?: return
         val title = intent?.getStringExtra(EXTRA_TITLE)
             ?: targetUri.lastPathSegment
@@ -257,6 +353,7 @@ class PlayerActivity : ComponentActivity() {
             explicitStartMs = startPosMs,
             audioOnly = audioOnly,
             openSheet = openSheet,
+            ignoreExplicitStart = ignoreExplicitStart,
         )
     }
 

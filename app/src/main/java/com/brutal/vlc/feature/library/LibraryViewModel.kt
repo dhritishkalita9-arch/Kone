@@ -31,6 +31,7 @@ import java.util.Locale
 enum class LibraryViewMode(val label: String) {
     FOLDERS("FOLDERS"),
     SERIES("SERIES"),
+    MOVIES("MOVIES"),
     VIDEOS("ALL VIDEOS"),
     PLAYLISTS("PLAYLISTS"),
 }
@@ -52,6 +53,8 @@ data class LibraryUiState(
     val selectedPlaylistId: Long? = null,
     val folders: List<FolderGroup> = emptyList(),
     val series: List<SeriesGroup> = emptyList(),
+    val movieCollections: List<SeriesGroup> = emptyList(),
+    val movies: List<VideoItem> = emptyList(),
     val playlists: List<PlaylistGroup> = emptyList(),
     val favoriteVideos: List<VideoItem> = emptyList(),
     val recentSeriesStrip: List<SeriesGroup> = emptyList(),
@@ -76,9 +79,17 @@ data class LibraryUiState(
     val infoDialogVideo: VideoItem? = null,
     val playlistPickerVideo: VideoItem? = null,
     val confirmDeleteVideo: VideoItem? = null,
+    val selectedVideoUris: Set<String> = emptySet(),
+    val selectedFolderPaths: Set<String> = emptySet(),
+    val confirmDeleteBatchVideos: List<VideoItem> = emptyList(),
+    val batchPlaylistPickerVisible: Boolean = false,
     val statusBanner: String? = null,
     val totalVideoCount: Int = 0,
-)
+) {
+    val isVideoSelectionMode: Boolean get() = selectedVideoUris.isNotEmpty()
+    val isFolderSelectionMode: Boolean get() = selectedFolderPaths.isNotEmpty()
+    val isSelectionMode: Boolean get() = isVideoSelectionMode || isFolderSelectionMode
+}
 
 class LibraryViewModel(
     private val mediaRepository: LocalMediaRepository,
@@ -101,6 +112,10 @@ class LibraryViewModel(
     private val infoDialogUri = MutableStateFlow<String?>(null)
     private val playlistPickerUri = MutableStateFlow<String?>(null)
     private val confirmDeleteUri = MutableStateFlow<String?>(null)
+    private val selectedVideoUris = MutableStateFlow<Set<String>>(emptySet())
+    private val selectedFolderPaths = MutableStateFlow<Set<String>>(emptySet())
+    private val confirmDeleteBatchUris = MutableStateFlow<List<String>?>(null)
+    private val batchPlaylistPickerVisible = MutableStateFlow(false)
     private val statusBanner = MutableStateFlow<String?>(null)
 
     private var mediaObserverUnregister: (() -> Unit)? = null
@@ -126,6 +141,10 @@ class LibraryViewModel(
         val playlistPickerUri: String?,
         val deleteUri: String?,
         val banner: String?,
+        val selVideos: Set<String>,
+        val selFolders: Set<String>,
+        val batchDeleteUris: List<String>?,
+        val batchPlaylistPicker: Boolean,
     )
 
     private val navFlagsFlow: kotlinx.coroutines.flow.Flow<NavFlags> = combine(
@@ -147,6 +166,16 @@ class LibraryViewModel(
         )
     }
 
+    private val selectionFlagsFlow = combine(
+        selectedVideoUris,
+        selectedFolderPaths,
+        confirmDeleteBatchUris,
+        batchPlaylistPickerVisible,
+    ) { sv, sf, bd, bp ->
+        listOf<Any?>(sv, sf, bd, bp)
+    }
+
+    @Suppress("UNCHECKED_CAST")
     private val overlayFlagsFlow: kotlinx.coroutines.flow.Flow<OverlayFlags> = combine(
         combine(showSortSheet, showHiddenSheet, showStreamDialog, activeMenuContext) { s, h, d, m ->
             listOf<Any?>(s, h, d, m)
@@ -154,7 +183,8 @@ class LibraryViewModel(
         combine(infoDialogUri, playlistPickerUri, confirmDeleteUri, statusBanner) { i, p, del, b ->
             listOf<Any?>(i, p, del, b)
         },
-    ) { sheets, dialogs ->
+        selectionFlagsFlow,
+    ) { sheets, dialogs, sel ->
         OverlayFlags(
             sortSheet = sheets[0] as Boolean,
             hiddenSheet = sheets[1] as Boolean,
@@ -164,6 +194,10 @@ class LibraryViewModel(
             playlistPickerUri = dialogs[1] as String?,
             deleteUri = dialogs[2] as String?,
             banner = dialogs[3] as String?,
+            selVideos = sel[0] as Set<String>,
+            selFolders = sel[1] as Set<String>,
+            batchDeleteUris = sel[2] as List<String>?,
+            batchPlaylistPicker = sel[3] as Boolean,
         )
     }
 
@@ -180,6 +214,7 @@ class LibraryViewModel(
         }
         val selectedSeriesGroup = flags.selectedSeries?.let { key ->
             snapshot.series.firstOrNull { it.seriesKey == key }
+                ?: snapshot.movieCollections.firstOrNull { it.seriesKey == key }
         }
         val selectedPlaylistGroup = flags.selectedPlaylist?.let { id ->
             snapshot.playlists.firstOrNull { it.id == id }
@@ -207,6 +242,26 @@ class LibraryViewModel(
                         item.title.lowercase(Locale.US).contains(needle) ||
                             item.fileName.lowercase(Locale.US).contains(needle)
                     }
+            }
+        }
+
+        val visibleMovieCollections = if (needle.isEmpty()) {
+            snapshot.movieCollections
+        } else {
+            snapshot.movieCollections.filter { col ->
+                col.seriesName.lowercase(Locale.US).contains(needle) ||
+                    col.items.any { item ->
+                        item.title.lowercase(Locale.US).contains(needle) ||
+                            item.fileName.lowercase(Locale.US).contains(needle)
+                    }
+            }
+        }
+        val visibleMovies = if (needle.isEmpty()) {
+            snapshot.movies
+        } else {
+            snapshot.movies.filter { m ->
+                m.title.lowercase(Locale.US).contains(needle) ||
+                    m.fileName.lowercase(Locale.US).contains(needle)
             }
         }
 
@@ -284,6 +339,8 @@ class LibraryViewModel(
             selectedPlaylistId = selectedPlaylistGroup?.id,
             folders = visibleFolders,
             series = visibleSeries,
+            movieCollections = visibleMovieCollections,
+            movies = visibleMovies,
             playlists = snapshot.playlists,
             favoriteVideos = snapshot.favoriteVideos,
             recentSeriesStrip = recentStrip,
@@ -308,6 +365,10 @@ class LibraryViewModel(
             infoDialogVideo = overlays.infoUri?.let { itemByUri[it] },
             playlistPickerVideo = overlays.playlistPickerUri?.let { itemByUri[it] },
             confirmDeleteVideo = overlays.deleteUri?.let { itemByUri[it] },
+            selectedVideoUris = overlays.selVideos,
+            selectedFolderPaths = overlays.selFolders,
+            confirmDeleteBatchVideos = overlays.batchDeleteUris?.mapNotNull { itemByUri[it] } ?: emptyList(),
+            batchPlaylistPickerVisible = overlays.batchPlaylistPicker,
             statusBanner = overlays.banner,
             totalVideoCount = snapshot.allItems.size,
         )
@@ -348,6 +409,7 @@ class LibraryViewModel(
     }
 
     fun setViewMode(mode: LibraryViewMode) {
+        clearSelection()
         viewMode.value = mode
         selectedFolderPath.value = null
         selectedSeriesKey.value = null
@@ -378,15 +440,15 @@ class LibraryViewModel(
         }
     }
 
-    fun refreshLibrary(overrideSettings: AppSettings? = null) {
+    fun refreshLibrary(overrideSettings: AppSettings? = null, force: Boolean = true) {
         if (!hasPermission.value) return
         viewModelScope.launch {
-            isScanning.value = true
+            if (force) isScanning.value = true
             try {
                 val settings = overrideSettings ?: settingsRepository.settings.first()
-                mediaRepository.refreshScan(settings)
+                mediaRepository.refreshScan(settings, force = force)
             } finally {
-                isScanning.value = false
+                if (force) isScanning.value = false
             }
         }
     }
@@ -624,6 +686,140 @@ class LibraryViewModel(
             mediaRepository.cleanupDeletedVideo(video.uri)
             playbackQueueManager.removeUri(video.uri)
             showBanner("DELETED ${video.fileName}")
+        }
+    }
+
+    // --- VLC-Style Tap-and-Hold Multi-Select Actions ---
+    fun toggleVideoSelection(uri: String) {
+        selectedFolderPaths.value = emptySet()
+        val cur = selectedVideoUris.value
+        selectedVideoUris.value = if (uri in cur) cur - uri else cur + uri
+    }
+
+    fun toggleFolderSelection(folderPath: String) {
+        selectedVideoUris.value = emptySet()
+        val cur = selectedFolderPaths.value
+        selectedFolderPaths.value = if (folderPath in cur) cur - folderPath else cur + folderPath
+    }
+
+    fun selectAllVideos(videos: List<VideoItem>) {
+        selectedFolderPaths.value = emptySet()
+        selectedVideoUris.value = videos.mapTo(LinkedHashSet()) { it.uri }
+    }
+
+    fun clearSelection() {
+        selectedVideoUris.value = emptySet()
+        selectedFolderPaths.value = emptySet()
+        confirmDeleteBatchUris.value = null
+        batchPlaylistPickerVisible.value = false
+    }
+
+    fun getSelectedVideos(): List<VideoItem> {
+        val uris = selectedVideoUris.value
+        if (uris.isEmpty()) return emptyList()
+        val byUri = buildMap<String, VideoItem> {
+            uiState.value.folders.forEach { f -> f.items.forEach { put(it.uri, it) } }
+            uiState.value.allVideos.forEach { put(it.uri, it) }
+        }
+        return uris.mapNotNull { byUri[it] }
+    }
+
+    fun markSelectedSeen(seen: Boolean) {
+        val chosen = getSelectedVideos()
+        if (chosen.isEmpty()) return
+        viewModelScope.launch {
+            chosen.forEach { video ->
+                mediaRepository.markVideoSeen(video, seen)
+                playbackQueueManager.syncItemState(video.uri, 0L, isWatched = seen)
+            }
+            clearSelection()
+            showBanner(if (seen) "MARKED ${chosen.size} AS SEEN" else "MARKED ${chosen.size} AS UNPLAYED")
+        }
+    }
+
+    fun enqueueSelectedVideos() {
+        val chosen = getSelectedVideos()
+        if (chosen.isEmpty()) return
+        chosen.forEach { video -> playbackQueueManager.enqueueLast(video.toQueueItem()) }
+        clearSelection()
+        showBanner("QUEUED ${chosen.size} VIDEOS")
+    }
+
+    fun prepareSelectedQueue(): VideoItem? {
+        val chosen = getSelectedVideos()
+        if (chosen.isEmpty()) return null
+        playbackQueueManager.replaceFromVideos(
+            videos = chosen,
+            startUri = chosen.first().uri,
+            contextTitle = "${chosen.size} Selected",
+            isSeriesQueue = false,
+        )
+        clearSelection()
+        return chosen.first()
+    }
+
+    fun openBatchPlaylistPicker() {
+        if (selectedVideoUris.value.isNotEmpty()) {
+            batchPlaylistPickerVisible.value = true
+        }
+    }
+
+    fun closeBatchPlaylistPicker() {
+        batchPlaylistPickerVisible.value = false
+    }
+
+    fun addSelectedToPlaylist(playlistId: Long, playlistName: String) {
+        val chosen = getSelectedVideos()
+        if (chosen.isEmpty()) return
+        viewModelScope.launch {
+            chosen.forEach { mediaRepository.addToPlaylist(playlistId, it.uri) }
+            clearSelection()
+            showBanner("ADDED ${chosen.size} TO ${playlistName.uppercase()}")
+        }
+    }
+
+    fun createPlaylistAndAddSelected(name: String) {
+        val chosen = getSelectedVideos()
+        if (chosen.isEmpty()) return
+        val cleanName = name.trim().ifBlank { "My Playlist" }
+        viewModelScope.launch {
+            val first = chosen.first()
+            val newId = mediaRepository.createPlaylistAndAdd(cleanName, first.uri)
+            chosen.drop(1).forEach { mediaRepository.addToPlaylist(newId, it.uri) }
+            clearSelection()
+            showBanner("CREATED ${cleanName.uppercase()} (${chosen.size})")
+        }
+    }
+
+    fun requestBatchDeleteConfirm() {
+        val uris = selectedVideoUris.value.toList()
+        if (uris.isNotEmpty()) {
+            confirmDeleteBatchUris.value = uris
+        }
+    }
+
+    fun dismissBatchDeleteConfirm() {
+        confirmDeleteBatchUris.value = null
+    }
+
+    fun onVideosDeletedFromDevice(videos: List<VideoItem>) {
+        viewModelScope.launch {
+            videos.forEach { video ->
+                mediaRepository.cleanupDeletedVideo(video.uri)
+                playbackQueueManager.removeUri(video.uri)
+            }
+            clearSelection()
+            showBanner("DELETED ${videos.size} FILES")
+        }
+    }
+
+    fun hideSelectedFolders() {
+        val chosen = selectedFolderPaths.value.toList()
+        if (chosen.isEmpty()) return
+        viewModelScope.launch {
+            chosen.forEach { mediaRepository.hideFolder(it) }
+            clearSelection()
+            showBanner("HIDDEN ${chosen.size} FOLDERS")
         }
     }
 

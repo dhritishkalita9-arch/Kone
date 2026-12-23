@@ -14,6 +14,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -42,15 +44,19 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Visibility
@@ -78,6 +84,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.core.content.ContextCompat
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
@@ -118,6 +125,7 @@ fun LibraryScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var pendingDeleteVideo by remember { mutableStateOf<VideoItem?>(null) }
+    var pendingDeleteBatch by remember { mutableStateOf<List<VideoItem>>(emptyList()) }
 
     val requiredPermissions = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -171,6 +179,16 @@ fun LibraryScreen(
         pendingDeleteVideo = null
         if (result.resultCode == Activity.RESULT_OK && target != null) {
             viewModel.onVideoDeletedFromDevice(target)
+        }
+    }
+
+    val batchDeleteIntentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val targets = pendingDeleteBatch
+        pendingDeleteBatch = emptyList()
+        if (result.resultCode == Activity.RESULT_OK && targets.isNotEmpty()) {
+            viewModel.onVideosDeletedFromDevice(targets)
         }
     }
 
@@ -228,10 +246,11 @@ fun LibraryScreen(
             audioOnly = video.isAudioOnly,
         )
         val cachedBmp = viewModel.thumbnailLoader.getCached(video.uri)
+        val iconRes = com.brutal.vlc.core.ui.AppIconManager.currentVariant(context).mipmapRes
         val shortcut = ShortcutInfoCompat.Builder(context, "kone_vid_${video.id}")
             .setShortLabel(video.title.take(24).ifBlank { "Kone Video" })
             .setLongLabel(video.title.ifBlank { video.fileName })
-            .setIcon(IconCompat.createWithResource(context, R.mipmap.ic_launcher))
+            .setIcon(IconCompat.createWithResource(context, iconRes))
             .setIntent(launchIntent)
             .build()
         val ok = runCatching {
@@ -241,6 +260,51 @@ fun LibraryScreen(
             viewModel.showBanner("SHORTCUT SENT TO LAUNCHER")
         } else {
             viewModel.showBanner("COULD NOT PIN SHORTCUT")
+        }
+    }
+
+    fun shareVideos(videos: List<VideoItem>) {
+        if (videos.isEmpty()) return
+        if (videos.size == 1) {
+            shareVideo(videos.first())
+            return
+        }
+        val uris = ArrayList(videos.map { Uri.parse(it.uri) })
+        val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "video/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(shareIntent, "Share ${videos.size} videos"))
+        }.onFailure {
+            viewModel.showBanner("UNABLE TO SHARE FILES")
+        }
+    }
+
+    fun executeBatchDelete(videos: List<VideoItem>) {
+        if (videos.isEmpty()) return
+        val uris = videos.map { Uri.parse(it.uri) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                val pending = MediaStore.createDeleteRequest(context.contentResolver, uris)
+                pendingDeleteBatch = videos
+                batchDeleteIntentLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+            }.onFailure {
+                pendingDeleteBatch = emptyList()
+                viewModel.dismissBatchDeleteConfirm()
+                viewModel.showBanner("DELETE FAILED: ${it.message ?: "Denied"}")
+            }
+        } else {
+            val deleted = videos.filter { vid ->
+                runCatching { context.contentResolver.delete(Uri.parse(vid.uri), null, null) }.getOrDefault(0) > 0
+            }
+            if (deleted.isNotEmpty()) {
+                viewModel.onVideosDeletedFromDevice(deleted)
+            } else {
+                viewModel.dismissBatchDeleteConfirm()
+                viewModel.showBanner("COULD NOT DELETE FILES")
+            }
         }
     }
 
@@ -281,7 +345,8 @@ fun LibraryScreen(
                 val granted = hasMediaPermissionNow()
                 viewModel.onPermissionUpdated(granted)
                 if (granted) {
-                    viewModel.refreshLibrary()
+                    // Throttled resume refresh (skips full MediaStore scan if scanned < 30s ago)
+                    viewModel.refreshLibrary(force = false)
                 }
             }
         }
@@ -289,8 +354,14 @@ fun LibraryScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    BackHandler(enabled = state.selectedPlaylist != null || state.selectedSeries != null || state.selectedFolder != null) {
+    BackHandler(
+        enabled = state.isSelectionMode ||
+            state.selectedPlaylist != null ||
+            state.selectedSeries != null ||
+            state.selectedFolder != null,
+    ) {
         when {
+            state.isSelectionMode -> viewModel.clearSelection()
             state.selectedPlaylist != null -> viewModel.closePlaylist()
             state.selectedSeries != null -> viewModel.closeSeries()
             else -> viewModel.closeFolder()
@@ -359,6 +430,13 @@ fun LibraryScreen(
                         selected = state.viewMode == LibraryViewMode.SERIES,
                         selectedColor = BrutalTheme.colors.accentMint,
                         onClick = { viewModel.setViewMode(LibraryViewMode.SERIES) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                    NeoChip(
+                        text = "MOVIES (${state.movies.size + state.movieCollections.size})",
+                        selected = state.viewMode == LibraryViewMode.MOVIES,
+                        selectedColor = BrutalColors.BoostOrange,
+                        onClick = { viewModel.setViewMode(LibraryViewMode.MOVIES) },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                     )
                     NeoChip(
@@ -529,23 +607,30 @@ fun LibraryScreen(
                             items = epList,
                             key = { "series_ep:${it.uri}" },
                         ) { ep ->
+                            val isSelected = ep.uri in state.selectedVideoUris
                             VideoRowCard(
                                 video = ep,
                                 thumbnailLoader = viewModel.thumbnailLoader,
+                                isSelected = isSelected,
                                 onClick = {
-                                    launchVideo(
-                                        video = ep,
-                                        contextList = selectedSeries.items,
-                                        contextTitle = selectedSeries.seriesName,
-                                        isSeries = true,
-                                    )
+                                    if (state.isVideoSelectionMode) {
+                                        viewModel.toggleVideoSelection(ep.uri)
+                                    } else {
+                                        launchVideo(
+                                            video = ep,
+                                            contextList = selectedSeries.items,
+                                            contextTitle = selectedSeries.seriesName,
+                                            isSeries = !selectedSeries.isMovieCollection,
+                                        )
+                                    }
                                 },
+                                onLongClick = { viewModel.toggleVideoSelection(ep.uri) },
                                 onMoreClick = {
                                     viewModel.openVideoMenu(
                                         video = ep,
                                         contextList = selectedSeries.items,
                                         contextTitle = selectedSeries.seriesName,
-                                        isSeries = true,
+                                        isSeries = !selectedSeries.isMovieCollection,
                                     )
                                 },
                             )
@@ -608,17 +693,24 @@ fun LibraryScreen(
                             items = state.selectedFolderLooseVideos,
                             key = { "vid:${it.uri}" },
                         ) { video ->
+                            val isSelected = video.uri in state.selectedVideoUris
                             VideoRowCard(
                                 video = video,
                                 thumbnailLoader = viewModel.thumbnailLoader,
+                                isSelected = isSelected,
                                 onClick = {
-                                    launchVideo(
-                                        video = video,
-                                        contextList = state.selectedFolderLooseVideos,
-                                        contextTitle = selectedFolder.folderName,
-                                        isSeries = false,
-                                    )
+                                    if (state.isVideoSelectionMode) {
+                                        viewModel.toggleVideoSelection(video.uri)
+                                    } else {
+                                        launchVideo(
+                                            video = video,
+                                            contextList = state.selectedFolderLooseVideos,
+                                            contextTitle = selectedFolder.folderName,
+                                            isSeries = false,
+                                        )
+                                    }
                                 },
+                                onLongClick = { viewModel.toggleVideoSelection(video.uri) },
                                 onMoreClick = {
                                     viewModel.openVideoMenu(
                                         video = video,
@@ -663,6 +755,79 @@ fun LibraryScreen(
                         }
                     }
 
+                    state.viewMode == LibraryViewMode.MOVIES -> {
+                        if (state.movieCollections.isNotEmpty()) {
+                            item(key = "movie_collections_header") {
+                                SectionHeader(
+                                    title = "MOVIE COLLECTIONS",
+                                    badge = "${state.movieCollections.size}",
+                                    badgeColor = BrutalColors.BoostOrange,
+                                )
+                            }
+                            items(
+                                items = state.movieCollections,
+                                key = { "movie_col:${it.seriesKey}" },
+                            ) { col ->
+                                SeriesRowCard(
+                                    series = col,
+                                    thumbnailLoader = viewModel.thumbnailLoader,
+                                    onClick = { viewModel.openSeries(col.seriesKey) },
+                                )
+                            }
+                        }
+                        item(key = "movies_header") {
+                            SectionHeader(
+                                title = "MOVIES",
+                                badge = "${state.movies.size} FILMS",
+                                badgeColor = BrutalTheme.colors.accentYellow,
+                            )
+                        }
+                        if (state.movies.isEmpty() && state.movieCollections.isEmpty() && state.hasMediaPermission && !state.isScanning) {
+                            item(key = "empty_movies") {
+                                EmptyLibraryCard(
+                                    hasHiddenFolders = state.hiddenFolders.isNotEmpty(),
+                                    onOpenSaf = {
+                                        openDocumentLauncher.launch(arrayOf("video/*", "audio/*", "*/*"))
+                                    },
+                                    onManageHidden = { viewModel.setHiddenFoldersSheetVisible(true) },
+                                )
+                            }
+                        } else {
+                            items(
+                                items = state.movies,
+                                key = { "movie:${it.uri}" },
+                            ) { movie ->
+                                val isSelected = movie.uri in state.selectedVideoUris
+                                VideoRowCard(
+                                    video = movie,
+                                    thumbnailLoader = viewModel.thumbnailLoader,
+                                    isSelected = isSelected,
+                                    onClick = {
+                                        if (state.isVideoSelectionMode) {
+                                            viewModel.toggleVideoSelection(movie.uri)
+                                        } else {
+                                            launchVideo(
+                                                video = movie,
+                                                contextList = state.movies,
+                                                contextTitle = "Movies",
+                                                isSeries = false,
+                                            )
+                                        }
+                                    },
+                                    onLongClick = { viewModel.toggleVideoSelection(movie.uri) },
+                                    onMoreClick = {
+                                        viewModel.openVideoMenu(
+                                            video = movie,
+                                            contextList = state.movies,
+                                            contextTitle = "Movies",
+                                            isSeries = false,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+
                     state.viewMode == LibraryViewMode.VIDEOS -> {
                         item(key = "all_videos_header") {
                             SectionHeader(
@@ -675,17 +840,24 @@ fun LibraryScreen(
                             items = state.allVideos,
                             key = { "all_vid:${it.uri}" },
                         ) { video ->
+                            val isSelected = video.uri in state.selectedVideoUris
                             VideoRowCard(
                                 video = video,
                                 thumbnailLoader = viewModel.thumbnailLoader,
+                                isSelected = isSelected,
                                 onClick = {
-                                    launchVideo(
-                                        video = video,
-                                        contextList = state.allVideos,
-                                        contextTitle = "All Videos",
-                                        isSeries = false,
-                                    )
+                                    if (state.isVideoSelectionMode) {
+                                        viewModel.toggleVideoSelection(video.uri)
+                                    } else {
+                                        launchVideo(
+                                            video = video,
+                                            contextList = state.allVideos,
+                                            contextTitle = "All Videos",
+                                            isSeries = false,
+                                        )
+                                    }
                                 },
+                                onLongClick = { viewModel.toggleVideoSelection(video.uri) },
                                 onMoreClick = {
                                     viewModel.openVideoMenu(
                                         video = video,
@@ -913,10 +1085,19 @@ fun LibraryScreen(
                                 items = state.folders,
                                 key = { "folder:${it.folderPath}" },
                             ) { folder ->
+                                val isSel = folder.folderPath in state.selectedFolderPaths
                                 FolderRowCard(
                                     folder = folder,
                                     thumbnailLoader = viewModel.thumbnailLoader,
-                                    onClick = { viewModel.openFolder(folder.folderPath) },
+                                    isSelected = isSel,
+                                    onClick = {
+                                        if (state.isFolderSelectionMode) {
+                                            viewModel.toggleFolderSelection(folder.folderPath)
+                                        } else {
+                                            viewModel.openFolder(folder.folderPath)
+                                        }
+                                    },
+                                    onLongClick = { viewModel.toggleFolderSelection(folder.folderPath) },
                                     onHide = { viewModel.hideFolder(folder.folderPath) },
                                 )
                             }
@@ -934,17 +1115,24 @@ fun LibraryScreen(
                                 items = state.searchMatchedVideos,
                                 key = { "search:${it.uri}" },
                             ) { video ->
+                                val isSelected = video.uri in state.selectedVideoUris
                                 VideoRowCard(
                                     video = video,
                                     thumbnailLoader = viewModel.thumbnailLoader,
+                                    isSelected = isSelected,
                                     onClick = {
-                                        launchVideo(
-                                            video = video,
-                                            contextList = state.searchMatchedVideos,
-                                            contextTitle = "Search Results",
-                                            isSeries = false,
-                                        )
+                                        if (state.isVideoSelectionMode) {
+                                            viewModel.toggleVideoSelection(video.uri)
+                                        } else {
+                                            launchVideo(
+                                                video = video,
+                                                contextList = state.searchMatchedVideos,
+                                                contextTitle = "Search Results",
+                                                isSeries = false,
+                                            )
+                                        }
                                     },
+                                    onLongClick = { viewModel.toggleVideoSelection(video.uri) },
                                     onMoreClick = {
                                         viewModel.openVideoMenu(
                                             video = video,
@@ -1187,6 +1375,176 @@ fun LibraryScreen(
                 onConfirm = { executeDeleteVideo(delVid) },
                 onDismiss = { viewModel.dismissDeleteConfirm() },
             )
+        }
+
+        if (state.confirmDeleteBatchVideos.isNotEmpty()) {
+            val batch = state.confirmDeleteBatchVideos
+            DeleteConfirmDialog(
+                video = batch.first().copy(
+                    title = "${batch.size} selected videos",
+                    fileName = "${batch.size} files (${FormatUtils.formatFileSize(batch.sumOf { it.sizeBytes })})",
+                ),
+                onConfirm = { executeBatchDelete(batch) },
+                onDismiss = { viewModel.dismissBatchDeleteConfirm() },
+            )
+        }
+
+        if (state.batchPlaylistPickerVisible) {
+            val selectedVideos = viewModel.getSelectedVideos()
+            if (selectedVideos.isNotEmpty()) {
+                PlaylistPickerSheet(
+                    video = selectedVideos.first().copy(title = "${selectedVideos.size} selected videos"),
+                    playlists = state.playlists,
+                    onSelectPlaylist = { pl -> viewModel.addSelectedToPlaylist(pl.id, pl.name) },
+                    onCreatePlaylist = { name -> viewModel.createPlaylistAndAddSelected(name) },
+                    onDismiss = { viewModel.closeBatchPlaylistPicker() },
+                )
+            }
+        }
+
+        // VLC-Style Animated Multi-Select Action Bar
+        AnimatedVisibility(
+            visible = state.isSelectionMode,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .neoBrutalBox(
+                        backgroundColor = BrutalColors.PureBlack,
+                        borderColor = BrutalColors.AcidYellow,
+                        shadowColor = BrutalColors.PureBlack,
+                        borderWidth = 2.5.dp,
+                    )
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (state.isFolderSelectionMode) {
+                            "${state.selectedFolderPaths.size} FOLDERS SELECTED"
+                        } else {
+                            "${state.selectedVideoUris.size} VIDEOS SELECTED"
+                        },
+                        style = BrutalMonoStyles.CodecTag,
+                        color = BrutalColors.AcidYellow,
+                    )
+                    NeoIconButton(
+                        icon = Icons.Default.Close,
+                        contentDescription = "Clear selection",
+                        onClick = { viewModel.clearSelection() },
+                        size = 26.dp,
+                        iconSize = 14.dp,
+                        containerColor = BrutalColors.WarmOffWhite,
+                        contentColor = BrutalColors.PureBlack,
+                        shadowOffset = 2.dp,
+                    )
+                }
+
+                if (state.isFolderSelectionMode) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NeoChip(
+                            text = "HIDE",
+                            selected = true,
+                            selectedColor = BrutalColors.PunchPink,
+                            leadingIcon = Icons.Default.VisibilityOff,
+                            onClick = { viewModel.hideSelectedFolders() },
+                        )
+                    }
+                } else {
+                    val activeVisibleVideos = when {
+                        state.selectedSeries != null -> state.filteredVideosInSelectedSeries
+                        state.selectedFolder != null -> state.selectedFolderLooseVideos
+                        state.selectedPlaylist != null -> state.selectedPlaylist?.items ?: emptyList()
+                        state.viewMode == LibraryViewMode.MOVIES -> state.movies
+                        state.viewMode == LibraryViewMode.VIDEOS -> state.allVideos
+                        state.searchMatchedVideos.isNotEmpty() -> state.searchMatchedVideos
+                        else -> state.allVideos
+                    }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        NeoChip(
+                            text = "ALL",
+                            selected = true,
+                            selectedColor = BrutalColors.WarmOffWhite,
+                            leadingIcon = Icons.Default.SelectAll,
+                            onClick = { viewModel.selectAllVideos(activeVisibleVideos) },
+                        )
+                        NeoChip(
+                            text = "PLAY",
+                            selected = true,
+                            selectedColor = BrutalColors.AcidYellow,
+                            leadingIcon = Icons.Default.PlayArrow,
+                            onClick = {
+                                val first = viewModel.prepareSelectedQueue() ?: return@NeoChip
+                                onPlayMedia(
+                                    Uri.parse(first.uri),
+                                    first.title,
+                                    first.folderPath,
+                                    first.resumePositionMs,
+                                    first.isAudioOnly,
+                                    null,
+                                )
+                            },
+                        )
+                        NeoChip(
+                            text = "QUEUE",
+                            selected = true,
+                            selectedColor = BrutalColors.ElectricMint,
+                            leadingIcon = Icons.Default.QueueMusic,
+                            onClick = { viewModel.enqueueSelectedVideos() },
+                        )
+                        NeoChip(
+                            text = "SEEN",
+                            selected = true,
+                            selectedColor = BrutalColors.ElectricMint,
+                            leadingIcon = Icons.Default.DoneAll,
+                            onClick = { viewModel.markSelectedSeen(true) },
+                        )
+                        NeoChip(
+                            text = "UNSEEN",
+                            selected = false,
+                            onClick = { viewModel.markSelectedSeen(false) },
+                        )
+                        NeoChip(
+                            text = "PLAYLIST",
+                            selected = true,
+                            selectedColor = BrutalColors.AcidYellow,
+                            leadingIcon = Icons.Default.PlaylistAdd,
+                            onClick = { viewModel.openBatchPlaylistPicker() },
+                        )
+                        NeoChip(
+                            text = "SHARE",
+                            selected = true,
+                            selectedColor = BrutalColors.WarmOffWhite,
+                            leadingIcon = Icons.Default.Share,
+                            onClick = {
+                                val list = viewModel.getSelectedVideos()
+                                viewModel.clearSelection()
+                                shareVideos(list)
+                            },
+                        )
+                        NeoChip(
+                            text = "DELETE",
+                            selected = true,
+                            selectedColor = BrutalColors.PunchPink,
+                            leadingIcon = Icons.Default.Delete,
+                            onClick = { viewModel.requestBatchDeleteConfirm() },
+                        )
+                    }
+                }
+            }
         }
 
         AnimatedVisibility(
@@ -1562,10 +1920,15 @@ private fun FolderRowCard(
     thumbnailLoader: VideoThumbnailLoader,
     onClick: () -> Unit,
     onHide: () -> Unit,
+    isSelected: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
 ) {
     NeoCard(
         modifier = Modifier.fillMaxWidth(),
         onClick = onClick,
+        onLongClick = onLongClick,
+        backgroundColor = if (isSelected) BrutalTheme.colors.accentYellow.copy(alpha = 0.25f) else BrutalTheme.colors.surface,
+        borderColor = if (isSelected) BrutalTheme.colors.accentYellow else BrutalTheme.colors.border,
         contentPadding = PaddingValues(10.dp),
     ) {
         Row(
@@ -1675,10 +2038,15 @@ private fun VideoRowCard(
     thumbnailLoader: VideoThumbnailLoader,
     onClick: () -> Unit,
     onMoreClick: () -> Unit,
+    isSelected: Boolean = false,
+    onLongClick: (() -> Unit)? = null,
 ) {
     NeoCard(
         modifier = Modifier.fillMaxWidth(),
         onClick = onClick,
+        onLongClick = onLongClick,
+        backgroundColor = if (isSelected) BrutalTheme.colors.accentYellow.copy(alpha = 0.25f) else BrutalTheme.colors.surface,
+        borderColor = if (isSelected) BrutalTheme.colors.accentYellow else BrutalTheme.colors.border,
         contentPadding = PaddingValues(10.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1707,6 +2075,24 @@ private fun VideoRowCard(
                                 .align(Alignment.TopStart)
                                 .padding(4.dp),
                         )
+                    }
+                    if (isSelected) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp)
+                                .size(22.dp)
+                                .background(BrutalColors.AcidYellow)
+                                .border(2.dp, BrutalColors.PureBlack),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "Selected",
+                                tint = BrutalColors.PureBlack,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
                     OverlayTag(
                         text = FormatUtils.formatDuration(video.durationMs),
@@ -1938,12 +2324,25 @@ private fun SeriesStripCard(
                         .padding(5.dp),
                 )
             }
+            BrutalProgressBar(
+                fraction = series.progressFraction,
+                fillColor = if (series.watchedCount >= series.items.size && series.items.isNotEmpty()) {
+                    BrutalTheme.colors.accentMint
+                } else {
+                    BrutalTheme.colors.accentYellow
+                },
+            )
             Text(
                 text = series.seriesName,
                 style = MaterialTheme.typography.titleSmall,
                 color = BrutalTheme.colors.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${series.watchedCount}/${series.items.size} SEEN • ${(series.progressFraction * 100f).roundToInt()}%",
+                style = BrutalMonoStyles.CodecTag,
+                color = BrutalTheme.colors.inkMuted,
             )
         }
     }
@@ -1988,8 +2387,8 @@ private fun SeriesRowCard(
                     )
                 }
                 OverlayTag(
-                    text = "SERIES",
-                    bg = BrutalTheme.colors.accentMint,
+                    text = if (series.isMovieCollection) "MOVIES" else "SERIES",
+                    bg = if (series.isMovieCollection) BrutalColors.BoostOrange else BrutalTheme.colors.accentMint,
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(3.dp),
@@ -2000,7 +2399,7 @@ private fun SeriesRowCard(
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Text(
                     text = series.seriesName,
@@ -2014,23 +2413,44 @@ private fun SeriesRowCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     NeoChip(
-                        text = "${series.items.size} EPISODES",
+                        text = if (series.isMovieCollection) "${series.items.size} FILMS" else "${series.items.size} EPISODES",
                         selected = true,
-                        selectedColor = BrutalTheme.colors.accentMint,
+                        selectedColor = if (series.isMovieCollection) BrutalColors.BoostOrange else BrutalTheme.colors.accentMint,
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                     )
                     NeoChip(
-                        text = "${series.seasonCount}S",
-                        selected = true,
+                        text = "${series.watchedCount}/${series.items.size} SEEN • ${(series.progressFraction * 100f).roundToInt()}%",
+                        selected = series.watchedCount > 0 || series.progressFraction > 0f,
                         selectedColor = BrutalTheme.colors.accentYellow,
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                     )
-                    NeoChip(
-                        text = FormatUtils.formatFileSize(series.totalSizeBytes),
-                        selected = false,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                    )
+                    if (!series.isMovieCollection && series.seasonCount > 1) {
+                        NeoChip(
+                            text = "${series.seasonCount}S",
+                            selected = false,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
                 }
+                BrutalProgressBar(
+                    fraction = series.progressFraction,
+                    fillColor = if (series.watchedCount >= series.items.size && series.items.isNotEmpty()) {
+                        BrutalTheme.colors.accentMint
+                    } else {
+                        BrutalTheme.colors.accentYellow
+                    },
+                )
+                val statusLabel = when {
+                    series.watchedCount >= series.items.size && series.items.isNotEmpty() -> "COMPLETED"
+                    series.remainingDurationMs > 0L -> "${FormatUtils.formatDuration(series.remainingDurationMs)} LEFT • ${FormatUtils.formatFileSize(series.totalSizeBytes)}"
+                    else -> FormatUtils.formatFileSize(series.totalSizeBytes)
+                }
+                Text(
+                    text = statusLabel,
+                    style = BrutalMonoStyles.CodecTag,
+                    color = BrutalTheme.colors.inkMuted,
+                    maxLines = 1,
+                )
             }
         }
     }

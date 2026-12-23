@@ -43,6 +43,10 @@ class PlaybackService : MediaBrowserServiceCompat() {
     private var currentUri: String = ""
     private var currentFolder: String = ""
     private var focusRequest: AudioFocusRequest? = null
+    private var lastMetadataKey: Triple<String, Long, Boolean>? = null
+    private var lastNotificationKey: String? = null
+    private var lastStatePushMs: Long = 0L
+    private var lastStatePlaying: Boolean? = null
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
@@ -98,8 +102,16 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
         collectorJob = serviceScope.launch {
             engine.state.collect { st ->
-                syncMediaSession(st)
-                if (st.isPrepared || st.isPlaying) {
+                val nowMs = System.currentTimeMillis()
+                val stateChanged = lastStatePlaying != st.isPlaying
+                if (stateChanged || nowMs - lastStatePushMs >= 2_000L) {
+                    lastStatePushMs = nowMs
+                    lastStatePlaying = st.isPlaying
+                    syncMediaSession(st)
+                }
+                val notifKey = "$currentTitle|${st.isPlaying}|${st.playbackSpeed}|${st.durationMs}"
+                if ((st.isPrepared || st.isPlaying) && notifKey != lastNotificationKey) {
+                    lastNotificationKey = notifKey
                     postForegroundNotification(st)
                 }
             }
@@ -188,12 +200,16 @@ class PlaybackService : MediaBrowserServiceCompat() {
             .build()
         mediaSession.setPlaybackState(pbState)
 
-        val metadata = MediaMetadataCompat.Builder()
-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "KONE Background Audio")
-            .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, st.durationMs)
-            .build()
-        mediaSession.setMetadata(metadata)
+        val metaKey = Triple(currentTitle, st.durationMs, st.isPlaying)
+        if (metaKey != lastMetadataKey) {
+            lastMetadataKey = metaKey
+            val metadata = MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "KONE Background Audio")
+                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, st.durationMs)
+                .build()
+            mediaSession.setMetadata(metadata)
+        }
     }
 
     private fun postForegroundNotification(st: PlaybackEngineState) {
