@@ -2,11 +2,15 @@ package com.brutal.vlc.core.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.brutal.vlc.BuildConfig
 import com.brutal.vlc.core.datastore.SettingsRepository
+import com.brutal.vlc.core.security.SecurityValidators
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -127,7 +131,7 @@ object AppUpdateParser {
     fun selectApkAsset(assets: List<GitHubAssetDto>): GitHubAssetDto? {
         val apks = assets.filter {
             it.name.endsWith(".apk", ignoreCase = true) &&
-                it.browserDownloadUrl.startsWith("https://", ignoreCase = true)
+                SecurityValidators.isAllowedUpdateUrl(it.browserDownloadUrl)
         }
         if (apks.isEmpty()) return null
         return apks.firstOrNull { it.name.equals("app-release.apk", ignoreCase = true) }
@@ -169,8 +173,11 @@ class AppUpdateManager(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
-        .followSslRedirects(true)
+        .followSslRedirects(false)
         .build()
+
+    private var lastAutoCheckMs: Long = 0L
+    private var lastManualCheckMs: Long = 0L
 
     private val updatesDir: File by lazy {
         File(context.cacheDir, "updates").apply { mkdirs() }
@@ -186,6 +193,11 @@ class AppUpdateManager(
         if (activeDownloadJob?.isActive == true) return
         if (activeCheckJob?.isActive == true) return
 
+        val now = System.currentTimeMillis()
+        if (!manual && now - lastAutoCheckMs < AUTO_CHECK_COOLDOWN_MS) return
+        if (manual && now - lastManualCheckMs < MANUAL_CHECK_COOLDOWN_MS) return
+        if (manual) lastManualCheckMs = now else lastAutoCheckMs = now
+
         activeCheckJob = scope.launch {
             if (manual) {
                 _state.value = UpdateCheckState.Checking
@@ -198,10 +210,31 @@ class AppUpdateManager(
                         .header("User-Agent", "Kone-Android/${BuildConfig.VERSION_NAME}")
                         .build()
                     httpClient.newCall(req).execute().use { response ->
+                        if (!response.request.url.isHttps ||
+                            !SecurityValidators.isAllowedUpdateHost(response.request.url.host)
+                        ) {
+                            error("Blocked unexpected update server redirect.")
+                        }
                         if (!response.isSuccessful) {
                             error("GitHub returned HTTP ${response.code}")
                         }
-                        val body = response.body?.string().orEmpty()
+                        val respBody = response.body ?: error("Empty release response")
+                        if (respBody.contentLength() > MAX_RELEASE_JSON_BYTES) {
+                            error("Release metadata exceeded safety limit.")
+                        }
+                        val body = respBody.byteStream().use { inp ->
+                            val buf = ByteArray(8 * 1024)
+                            val out = java.io.ByteArrayOutputStream()
+                            var total = 0L
+                            while (true) {
+                                val r = inp.read(buf)
+                                if (r == -1) break
+                                total += r
+                                if (total > MAX_RELEASE_JSON_BYTES) error("Release metadata exceeded safety limit.")
+                                out.write(buf, 0, r)
+                            }
+                            out.toByteArray().toString(Charsets.UTF_8)
+                        }
                         AppUpdateParser.parseLatestRelease(body, BuildConfig.VERSION_NAME)
                     }
                 }
@@ -236,8 +269,8 @@ class AppUpdateManager(
 
     fun downloadUpdate(info: UpdateInfo, launchContext: Context) {
         if (activeDownloadJob?.isActive == true) return
-        if (!info.apkUrl.startsWith("https://", ignoreCase = true)) {
-            _state.value = UpdateCheckState.Error("Insecure download URL blocked.", info)
+        if (!SecurityValidators.isAllowedUpdateUrl(info.apkUrl)) {
+            _state.value = UpdateCheckState.Error("Blocked untrusted or insecure download URL.", info)
             return
         }
 
@@ -250,6 +283,7 @@ class AppUpdateManager(
             )
 
             val downloadResult = withContext(Dispatchers.IO) {
+                var targetFile: File? = null
                 runCatching {
                     // Clean up stale cached APK downloads before writing the new one
                     updatesDir.listFiles()?.forEach { f ->
@@ -260,7 +294,11 @@ class AppUpdateManager(
 
                     val safeName = info.apkFileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
                         .ifBlank { "kone-${info.versionName}.apk" }
-                    val targetFile = File(updatesDir, safeName)
+                    val file = File(updatesDir, safeName)
+                    if (!SecurityValidators.isPathInsideDirectory(file.canonicalPath, updatesDir.canonicalPath)) {
+                        throw SecurityException("Invalid update file path.")
+                    }
+                    targetFile = file
 
                     val req = Request.Builder()
                         .url(info.apkUrl)
@@ -269,23 +307,35 @@ class AppUpdateManager(
 
                     val digest = MessageDigest.getInstance("SHA-256")
                     httpClient.newCall(req).execute().use { response ->
+                        if (!response.request.url.isHttps ||
+                            !SecurityValidators.isAllowedUpdateHost(response.request.url.host)
+                        ) {
+                            error("Blocked unexpected APK redirect.")
+                        }
                         if (!response.isSuccessful) {
                             error("Download failed (HTTP ${response.code})")
                         }
                         val body = response.body ?: error("Empty download response")
-                        val total = body.contentLength().takeIf { it > 0L } ?: info.apkSizeBytes
+                        val declaredLength = body.contentLength()
+                        if (declaredLength > MAX_APK_SIZE_BYTES) {
+                            error("Update APK exceeds the 150 MB safety limit.")
+                        }
+                        val total = declaredLength.takeIf { it > 0L } ?: info.apkSizeBytes
                         var bytesRead = 0L
                         var lastUiUpdateMs = 0L
                         val buffer = ByteArray(16 * 1024)
 
                         body.byteStream().use { input ->
-                            FileOutputStream(targetFile).use { output ->
+                            FileOutputStream(file).use { output ->
                                 while (true) {
                                     val count = input.read(buffer)
                                     if (count == -1) break
+                                    bytesRead += count
+                                    if (bytesRead > MAX_APK_SIZE_BYTES) {
+                                        error("Update APK exceeds the 150 MB safety limit.")
+                                    }
                                     output.write(buffer, 0, count)
                                     digest.update(buffer, 0, count)
-                                    bytesRead += count
 
                                     val now = System.currentTimeMillis()
                                     if (now - lastUiUpdateMs >= 120L || (total > 0L && bytesRead >= total)) {
@@ -311,10 +361,13 @@ class AppUpdateManager(
                     val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
                     val expected = info.expectedSha256
                     if (expected != null && !actualSha.equals(expected, ignoreCase = true)) {
-                        targetFile.delete()
                         error("Checksum mismatch. Download deleted for safety.")
                     }
-                    targetFile
+
+                    verifyDownloadedApk(file)
+                    file
+                }.onFailure {
+                    runCatching { targetFile?.delete() }
                 }
             }
 
@@ -425,10 +478,87 @@ class AppUpdateManager(
         _state.value = UpdateCheckState.Idle
     }
 
+    private fun verifyDownloadedApk(apkFile: File) {
+        val pm = context.packageManager
+        val sigFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+
+        val archiveInfo: PackageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                PackageManager.PackageInfoFlags.of(sigFlags.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkFile.absolutePath, sigFlags)
+        } ?: error("Downloaded file is not a valid Android APK.")
+
+        if (archiveInfo.packageName != context.packageName) {
+            error("Update package ID mismatch. Download deleted for safety.")
+        }
+
+        val installedInfo: PackageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(sigFlags.toLong()),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, sigFlags)
+        }
+
+        val archiveCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            archiveInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            archiveInfo.versionCode.toLong()
+        }
+        val installedCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            installedInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            installedInfo.versionCode.toLong()
+        }
+        if (archiveCode < installedCode) {
+            error("Blocked update downgrade attempt. Download deleted for safety.")
+        }
+
+        val installedDigests = extractSignerSha256Set(installedInfo)
+        val archiveDigests = extractSignerSha256Set(archiveInfo)
+        if (installedDigests.isEmpty() || archiveDigests.isEmpty() || installedDigests.intersect(archiveDigests).isEmpty()) {
+            error("Update signature does not match installed app. Download deleted for safety.")
+        }
+    }
+
+    private fun extractSignerSha256Set(pkgInfo: PackageInfo): Set<String> {
+        val rawSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signing = pkgInfo.signingInfo ?: return emptySet()
+            buildList {
+                signing.apkContentsSigners?.forEach { add(it.toByteArray()) }
+                signing.signingCertificateHistory?.forEach { add(it.toByteArray()) }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo.signatures?.map { it.toByteArray() }.orEmpty()
+        }
+        return rawSigs.map { bytes ->
+            MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
     companion object {
         const val GITHUB_OWNER = "dhritishkalita9-arch"
         const val GITHUB_REPO = "Kone"
         const val LATEST_RELEASE_URL =
             "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
+        private const val AUTO_CHECK_COOLDOWN_MS = 6L * 60L * 60L * 1000L
+        private const val MANUAL_CHECK_COOLDOWN_MS = 10L * 1000L
+        private const val MAX_APK_SIZE_BYTES = 150L * 1024L * 1024L
+        private const val MAX_RELEASE_JSON_BYTES = 2L * 1024L * 1024L
     }
 }

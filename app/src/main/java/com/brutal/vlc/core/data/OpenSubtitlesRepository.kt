@@ -3,12 +3,14 @@ package com.brutal.vlc.core.data
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.brutal.vlc.BuildConfig
 import com.brutal.vlc.core.database.dao.ExternalSubtitleDao
 import com.brutal.vlc.core.database.entity.ExternalSubtitleEntity
 import com.brutal.vlc.core.datastore.SettingsRepository
 import com.brutal.vlc.core.model.OpenSubtitleResult
 import com.brutal.vlc.core.model.SubtitleCue
 import com.brutal.vlc.core.playback.SubtitleParser
+import com.brutal.vlc.core.security.SecurityValidators
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -17,9 +19,12 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class LoadedSubtitle(
     val uri: Uri,
@@ -36,7 +41,11 @@ class OpenSubtitlesRepository(
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(false)
         .build()
+
+    private val lastSearchAtMs = AtomicLong(0L)
 
     private val subtitleCacheDir: File by lazy {
         File(context.filesDir, "subtitles").apply { mkdirs() }
@@ -46,10 +55,19 @@ class OpenSubtitlesRepository(
         query: String,
         language: String = "en",
     ): Result<List<OpenSubtitleResult>> = withContext(Dispatchers.IO) {
-        val cleanQuery = query.trim()
+        val cleanQuery = SecurityValidators.sanitizeControlChars(query, maxLen = 120)
         if (cleanQuery.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Enter a movie or episode title to search."))
         }
+
+        val now = System.currentTimeMillis()
+        val prev = lastSearchAtMs.get()
+        if (now - prev < MIN_SEARCH_INTERVAL_MS) {
+            return@withContext Result.failure(
+                IllegalStateException("Please wait a moment before searching again."),
+            )
+        }
+        lastSearchAtMs.set(now)
 
         val apiKey = settingsRepository.settings.first().openSubtitlesApiKey.trim()
         if (apiKey.isEmpty()) {
@@ -61,12 +79,13 @@ class OpenSubtitlesRepository(
         }
 
         val encodedQuery = URLEncoder.encode(cleanQuery, "UTF-8")
-        val encodedLang = URLEncoder.encode(language.ifBlank { "en" }, "UTF-8")
+        val cleanLang = SecurityValidators.sanitizeControlChars(language, maxLen = 16).ifBlank { "en" }
+        val encodedLang = URLEncoder.encode(cleanLang, "UTF-8")
         val url = "https://api.opensubtitles.com/api/v1/subtitles?query=$encodedQuery&languages=$encodedLang"
 
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "VLSub v0.9")
+            .header("User-Agent", userAgent)
             .header("Api-Key", apiKey)
             .header("Accept", "application/json")
             .get()
@@ -74,10 +93,17 @@ class OpenSubtitlesRepository(
 
         runCatching {
             client.newCall(request).execute().use { resp ->
-                val bodyStr = resp.body?.string().orEmpty()
+                if (!resp.request.url.isHttps) {
+                    throw IllegalStateException("Blocked insecure redirect during subtitle search.")
+                }
+                val bodyStr = resp.body?.byteStream()?.use {
+                    readBoundedBytes(it, MAX_JSON_RESPONSE_BYTES).toString(Charsets.UTF_8)
+                }.orEmpty()
                 if (!resp.isSuccessful) {
                     val msg = if (resp.code == 401 || resp.code == 403) {
                         "OpenSubtitles API key rejected (HTTP ${resp.code}). Verify your key in Settings."
+                    } else if (resp.code == 429) {
+                        "OpenSubtitles rate limit reached. Try again shortly."
                     } else {
                         "OpenSubtitles request failed (HTTP ${resp.code})."
                     }
@@ -133,33 +159,57 @@ class OpenSubtitlesRepository(
         }
 
         runCatching {
+            if (item.fileId <= 0L) {
+                throw IllegalArgumentException("Invalid subtitle file ID.")
+            }
             val payload = JSONObject().put("file_id", item.fileId).toString()
             val req = Request.Builder()
                 .url("https://api.opensubtitles.com/api/v1/download")
-                .header("User-Agent", "VLSub v0.9")
+                .header("User-Agent", userAgent)
                 .header("Api-Key", apiKey)
                 .header("Accept", "application/json")
                 .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
 
             val downloadLink = client.newCall(req).execute().use { resp ->
+                if (!resp.request.url.isHttps) {
+                    throw IllegalStateException("Blocked insecure redirect during subtitle download.")
+                }
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("Download link failed (HTTP ${resp.code}).")
                 }
-                val json = JSONObject(resp.body?.string().orEmpty())
-                json.optString("link").takeIf { it.isNotBlank() }
-                    ?: throw IllegalStateException("OpenSubtitles returned an empty download link.")
+                val jsonBody = resp.body?.byteStream()?.use {
+                    readBoundedBytes(it, MAX_JSON_RESPONSE_BYTES).toString(Charsets.UTF_8)
+                }.orEmpty()
+                val json = JSONObject(jsonBody)
+                val link = json.optString("link").trim()
+                if (!SecurityValidators.isHttpsUrl(link)) {
+                    throw IllegalStateException("Blocked non-HTTPS subtitle download URL.")
+                }
+                link
             }
 
             val rawBytes = client.newCall(Request.Builder().url(downloadLink).get().build()).execute().use { resp ->
+                if (!resp.request.url.isHttps) {
+                    throw IllegalStateException("Blocked insecure redirect while downloading subtitle file.")
+                }
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("Subtitle file download failed (HTTP ${resp.code}).")
                 }
-                resp.body?.bytes() ?: throw IllegalStateException("Empty subtitle body.")
+                val body = resp.body ?: throw IllegalStateException("Empty subtitle body.")
+                if (body.contentLength() > MAX_SUBTITLE_BYTES) {
+                    throw IllegalStateException("Subtitle file exceeds the 5 MB safety limit.")
+                }
+                body.byteStream().use { readBoundedBytes(it, MAX_SUBTITLE_BYTES) }
             }
 
             val sanitized = item.fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .take(120)
+                .ifBlank { "subtitle_${item.fileId}.srt" }
             val targetFile = File(subtitleCacheDir, "${item.fileId}_$sanitized")
+            if (!SecurityValidators.isPathInsideDirectory(targetFile.canonicalPath, subtitleCacheDir.canonicalPath)) {
+                throw SecurityException("Blocked invalid subtitle cache path.")
+            }
             targetFile.writeBytes(rawBytes)
 
             val ext = targetFile.extension.ifBlank { "srt" }
@@ -194,12 +244,7 @@ class OpenSubtitlesRepository(
         language: String = "local",
     ): Result<LoadedSubtitle> = withContext(Dispatchers.IO) {
         runCatching {
-            val rawText = when (subUri.scheme?.lowercase()) {
-                "file", null -> File(subUri.path ?: subUri.toString()).readText(Charsets.UTF_8)
-                else -> context.contentResolver.openInputStream(subUri)?.use {
-                    it.readBytes().toString(Charsets.UTF_8)
-                } ?: throw IllegalStateException("Unable to read selected subtitle file.")
-            }
+            val rawText = readSubtitleTextSafely(subUri)
 
             val displayName = resolveDisplayName(subUri)
             val ext = displayName.substringAfterLast('.', "srt")
@@ -238,12 +283,7 @@ class OpenSubtitlesRepository(
     private fun loadSavedEntity(entity: ExternalSubtitleEntity): LoadedSubtitle? {
         return runCatching {
             val uri = Uri.parse(entity.subUri)
-            val text = when (uri.scheme?.lowercase()) {
-                "file", null -> File(uri.path ?: uri.toString()).readText(Charsets.UTF_8)
-                else -> context.contentResolver.openInputStream(uri)?.use {
-                    it.readBytes().toString(Charsets.UTF_8)
-                } ?: return null
-            }
+            val text = readSubtitleTextSafely(uri)
             val ext = entity.displayName.substringAfterLast('.', "srt")
             LoadedSubtitle(
                 uri = uri,
@@ -253,6 +293,57 @@ class OpenSubtitlesRepository(
             )
         }.getOrNull()
     }
+
+    private fun readSubtitleTextSafely(uri: Uri): String {
+        return when (uri.scheme?.lowercase()) {
+            "file", null -> {
+                val rawPath = uri.path ?: uri.toString()
+                val file = File(rawPath)
+                val canonical = file.canonicalPath
+                val allowedCache = subtitleCacheDir.canonicalPath
+                val privateDirs = listOfNotNull(
+                    context.filesDir.canonicalPath,
+                    context.cacheDir.canonicalPath,
+                    context.dataDir.canonicalPath,
+                )
+                val isInsideSubCache = SecurityValidators.isPathInsideDirectory(canonical, allowedCache)
+                if (!isInsideSubCache && SecurityValidators.isPrivateAppPath(canonical, context.packageName, privateDirs)) {
+                    throw SecurityException("Blocked subtitle read from private app storage.")
+                }
+                if (file.length() > MAX_SUBTITLE_BYTES) {
+                    throw IllegalStateException("Subtitle file exceeds the 5 MB safety limit.")
+                }
+                file.inputStream().use { readBoundedBytes(it, MAX_SUBTITLE_BYTES).toString(Charsets.UTF_8) }
+            }
+            "content" -> {
+                if (uri.authority.equals("${context.packageName}.provider", ignoreCase = true)) {
+                    throw SecurityException("Blocked subtitle read from internal FileProvider.")
+                }
+                context.contentResolver.openInputStream(uri)?.use {
+                    readBoundedBytes(it, MAX_SUBTITLE_BYTES).toString(Charsets.UTF_8)
+                } ?: throw IllegalStateException("Unable to read selected subtitle file.")
+            }
+            else -> throw SecurityException("Unsupported subtitle URI scheme.")
+        }
+    }
+
+    private fun readBoundedBytes(stream: InputStream, maxBytes: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8 * 1024)
+        var total = 0L
+        while (true) {
+            val read = stream.read(buf)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw IllegalStateException("Response exceeded the safety size limit.")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    private val userAgent: String = "Kone-Android/${BuildConfig.VERSION_NAME}"
 
     private fun resolveDisplayName(uri: Uri): String {
         if (uri.scheme == "content") {
@@ -267,5 +358,11 @@ class OpenSubtitlesRepository(
                 }
         }
         return uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "subtitle.srt" } ?: "subtitle.srt"
+    }
+
+    companion object {
+        private const val MIN_SEARCH_INTERVAL_MS = 1_500L
+        private const val MAX_JSON_RESPONSE_BYTES = 2L * 1024L * 1024L
+        private const val MAX_SUBTITLE_BYTES = 5L * 1024L * 1024L
     }
 }

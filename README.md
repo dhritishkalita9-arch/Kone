@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-1.3.0-FFE600?style=flat-square&labelColor=000000" alt="Version 1.3.0" />
+  <img src="https://img.shields.io/badge/version-1.3.1-FFE600?style=flat-square&labelColor=000000" alt="Version 1.3.1" />
   <img src="https://img.shields.io/badge/platform-Android%208.0%2B%20(API%2026--35)-2EFF9B?style=flat-square&labelColor=000000" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/language-Kotlin%202.0-1E4DFF?style=flat-square&labelColor=000000" alt="Kotlin" />
   <img src="https://img.shields.io/badge/license-GPL--3.0-FF5470?style=flat-square&labelColor=000000" alt="License GPL-3.0" />
@@ -68,7 +68,8 @@
 ### Neo-Brutalist UI & Tactile Feel
 - **Dual-Surface Theme, App Icon Picker & Direct Launch:** Warm Off-White (`#F4F1EA`) Light Mode and AMOLED Pure Black (`#000000`) Dark Mode with matching system bars, transparent Android 12+ splash (direct launch with no logo popup), lightweight slide/fade tab transitions, and a dedicated **App Icon Picker** (**W2 Orange Glass** default, **Obsidian Dark Glass**, **W3 Flat Orange**).
 - **Battery & Stability Optimizations:** Releases LibVLC cleanly on exit, removes `soxr` / custom AudioTrack session ID, raises local file caching to `1500ms`, adds `AudioFocus` + headphone-unplug pause, throttles background notifications, lazily prepares scrub thumbnails, defaults to adaptive refresh rate with a **Force 120Hz** toggle, and includes an optional **Battery Saver `SurfaceView`** video surface toggle.
-- **In-App GitHub Updates:** Automatically checks GitHub Releases on launch (toggleable) or manually from **Settings → App Updates**, downloads `app-release.apk` with progress & SHA-256 verification, and launches Android's installer directly inside Kone.
+- **In-App GitHub Updates:** Automatically checks GitHub Releases on launch (toggleable) or manually from **Settings → App Updates**, downloads `app-release.apk` with progress, HTTPS-only host checks, SHA-256 verification, package ID / anti-downgrade / signing certificate verification, and launches Android's installer directly inside Kone.
+- **Security Hardening:** Android Keystore AES-256-GCM encryption for saved server passwords and OpenSubtitles API keys, credential-redacted server URLs, explicit confirmation for TLS/SSH prompts, strict HTTPS-only `network_security_config.xml` for remote APIs/updates (while keeping local LAN `http://` streaming), narrowed `FileProvider` (`cache/updates/`), backups disabled (`allowBackup="false"`), private `PlaybackService`, intent/URL/path validation, and client-side rate limits & byte caps.
 - **Tactile Feedback:** Solid black borders, hard offset drop shadows, press-down shadow collapse physics, haptic ticks, procedural PCM tactile UI sounds (`NeoSoundEngine`, toggleable in Settings), and adaptive `60Hz` / `120Hz` refresh rate selection.
 - **Supported Media Extensions:** `62` video, `53` audio, `24` subtitle, and `6` playlist extensions via `libvlc-all:3.6.5`.
 

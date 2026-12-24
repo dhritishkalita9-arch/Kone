@@ -45,12 +45,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.brutal.vlc.core.database.entity.NetworkBookmarkEntity
 import com.brutal.vlc.core.model.NetworkItem
 import com.brutal.vlc.core.model.NetworkProtocol
+import com.brutal.vlc.core.security.SecurityValidators
 import com.brutal.vlc.ui.theme.BrutalColors
 import com.brutal.vlc.ui.theme.BrutalMonoStyles
 import com.brutal.vlc.ui.theme.BrutalTheme
@@ -69,6 +71,7 @@ fun NetworkScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val inDirectoryBrowser = state.browser.currentUri != null
+    var streamUrlError by rememberSaveable { mutableStateOf<String?>(null) }
 
     BackHandler(enabled = inDirectoryBrowser) {
         viewModel.browseUp()
@@ -107,7 +110,8 @@ fun NetworkScreen(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = state.browser.currentUri.orEmpty(),
+                                text = state.browser.currentDisplayUri
+                                    ?: SecurityValidators.redactUrlCredentials(state.browser.currentUri.orEmpty()),
                                 style = BrutalMonoStyles.CodecTag,
                                 color = BrutalTheme.colors.inkMuted,
                                 maxLines = 1,
@@ -196,7 +200,10 @@ fun NetworkScreen(
                                 ) {
                                     NeoTextField(
                                         value = state.streamUrlInput,
-                                        onValueChange = viewModel::updateStreamUrlInput,
+                                        onValueChange = {
+                                            streamUrlError = null
+                                            viewModel.updateStreamUrlInput(it)
+                                        },
                                         placeholder = "http://, rtsp://, rtmp://, m3u8, udp://...",
                                         textStyle = BrutalMonoStyles.Timestamp,
                                         trailingContent = if (state.streamUrlInput.isNotEmpty()) {
@@ -204,7 +211,10 @@ fun NetworkScreen(
                                                 NeoIconButton(
                                                     icon = Icons.Default.Close,
                                                     contentDescription = "Clear",
-                                                    onClick = { viewModel.updateStreamUrlInput("") },
+                                                    onClick = {
+                                                        streamUrlError = null
+                                                        viewModel.updateStreamUrlInput("")
+                                                    },
                                                     size = 26.dp,
                                                     iconSize = 14.dp,
                                                     shadowOffset = 2.dp,
@@ -222,8 +232,20 @@ fun NetworkScreen(
                                         enabled = state.streamUrlInput.isNotBlank(),
                                         onClick = {
                                             val raw = state.streamUrlInput.trim()
-                                            onPlayStream(Uri.parse(raw), raw)
+                                            if (SecurityValidators.isSafeStreamUrl(raw)) {
+                                                streamUrlError = null
+                                                onPlayStream(Uri.parse(raw), SecurityValidators.redactUrlCredentials(raw))
+                                            } else {
+                                                streamUrlError = "Enter a valid network stream URL (http/https/rtsp/rtmp/smb/ftp/sftp/udp)."
+                                            }
                                         },
+                                    )
+                                }
+                                streamUrlError?.let { errMsg ->
+                                    Text(
+                                        text = errMsg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = BrutalTheme.colors.accentPink,
                                     )
                                 }
                             }
@@ -265,7 +287,7 @@ fun NetworkScreen(
                         items(state.bookmarks, key = { "bm:${it.id}" }) { bm ->
                             BookmarkRowCard(
                                 bookmark = bm,
-                                onBrowse = { viewModel.browse(bm.fullUrl, bm.name) },
+                                onBrowse = { viewModel.browseBookmark(bm) },
                                 onDelete = { viewModel.deleteBookmark(bm.id) },
                             )
                         }
@@ -361,6 +383,7 @@ fun NetworkScreen(
 
         if (state.showAddServerDialog) {
             AddServerDialog(
+                errorMessage = state.formError,
                 onDismiss = { viewModel.setAddServerDialogVisible(false) },
                 onSave = { name, proto, host, port, path, user, pass ->
                     viewModel.saveServerBookmark(name, proto, host, port, path, user, pass)
@@ -375,6 +398,19 @@ fun NetworkScreen(
                 defaultUser = auth.defaultUsername,
                 onSubmit = { u, p -> viewModel.submitAuth(u, p, store = true) },
                 onDismiss = { viewModel.dismissAuth() },
+            )
+        }
+
+        state.browser.pendingQuestion?.let { question ->
+            NetworkQuestionDialog(
+                title = question.title,
+                message = question.message,
+                cancelText = question.cancelText,
+                action1Text = question.action1Text,
+                action2Text = question.action2Text,
+                isWarning = question.isWarning,
+                onAction = { viewModel.answerQuestion(it) },
+                onDismiss = { viewModel.dismissQuestion() },
             )
         }
     }
@@ -559,6 +595,7 @@ private fun NetworkShareItemCard(
 
 @Composable
 private fun AddServerDialog(
+    errorMessage: String?,
     onDismiss: () -> Unit,
     onSave: (
         name: String,
@@ -633,7 +670,19 @@ private fun AddServerDialog(
             }
             NeoTextField(value = path, onValueChange = { path = it }, placeholder = "Share / Folder Path (optional)")
             NeoTextField(value = username, onValueChange = { username = it }, placeholder = "Username (optional)")
-            NeoTextField(value = password, onValueChange = { password = it }, placeholder = "Password (optional)")
+            NeoTextField(
+                value = password,
+                onValueChange = { password = it },
+                placeholder = "Password (optional)",
+                visualTransformation = PasswordVisualTransformation(),
+            )
+            errorMessage?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = BrutalTheme.colors.accentPink,
+                )
+            }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 NeoButton(
@@ -683,7 +732,12 @@ private fun NetworkAuthPromptDialog(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(text = message, style = MaterialTheme.typography.bodySmall, color = BrutalTheme.colors.ink)
             NeoTextField(value = user, onValueChange = { user = it }, placeholder = "Username")
-            NeoTextField(value = pass, onValueChange = { pass = it }, placeholder = "Password")
+            NeoTextField(
+                value = pass,
+                onValueChange = { pass = it },
+                placeholder = "Password",
+                visualTransformation = PasswordVisualTransformation(),
+            )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 NeoButton(
                     text = "CANCEL",
@@ -697,6 +751,55 @@ private fun NetworkAuthPromptDialog(
                     containerColor = BrutalTheme.colors.accentMint,
                     onClick = { onSubmit(user, pass) },
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun NetworkQuestionDialog(
+    title: String,
+    message: String,
+    cancelText: String,
+    action1Text: String?,
+    action2Text: String?,
+    isWarning: Boolean,
+    onAction: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    NeoDialog(
+        title = title,
+        onDismiss = onDismiss,
+        headerColor = if (isWarning) BrutalTheme.colors.accentPink else BrutalTheme.colors.accentYellow,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(text = message, style = MaterialTheme.typography.bodySmall, color = BrutalTheme.colors.ink)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
+                NeoButton(
+                    text = cancelText.uppercase(),
+                    containerColor = BrutalTheme.colors.surfaceAlt,
+                    contentColor = BrutalTheme.colors.ink,
+                    onClick = onDismiss,
+                )
+                action2Text?.let { label ->
+                    NeoButton(
+                        text = label.uppercase(),
+                        containerColor = BrutalTheme.colors.accentYellow,
+                        onClick = { onAction(2) },
+                    )
+                }
+                action1Text?.let { label ->
+                    NeoButton(
+                        text = label.uppercase(),
+                        containerColor = BrutalTheme.colors.accentMint,
+                        onClick = { onAction(1) },
+                    )
+                }
             }
         }
     }

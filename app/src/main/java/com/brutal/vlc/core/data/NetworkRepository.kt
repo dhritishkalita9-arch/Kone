@@ -9,6 +9,8 @@ import com.brutal.vlc.core.database.entity.NetworkBookmarkEntity
 import com.brutal.vlc.core.datastore.SettingsRepository
 import com.brutal.vlc.core.model.NetworkItem
 import com.brutal.vlc.core.model.NetworkProtocol
+import com.brutal.vlc.core.security.CredentialCipher
+import com.brutal.vlc.core.security.SecurityValidators
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,15 +31,27 @@ data class PendingNetworkAuth(
     internal val dialog: Dialog.LoginDialog,
 )
 
+data class PendingNetworkQuestion(
+    val title: String,
+    val message: String,
+    val cancelText: String,
+    val action1Text: String?,
+    val action2Text: String?,
+    val isWarning: Boolean,
+    internal val dialog: Dialog.QuestionDialog,
+)
+
 data class NetworkBrowserState(
     val isDiscoveringLan: Boolean = false,
     val isBrowsing: Boolean = false,
     val discoveredHosts: List<NetworkItem> = emptyList(),
     val currentPathTitle: String? = null,
     val currentUri: String? = null,
+    val currentDisplayUri: String? = null,
     val directoryItems: List<NetworkItem> = emptyList(),
     val errorMessage: String? = null,
     val pendingAuth: PendingNetworkAuth? = null,
+    val pendingQuestion: PendingNetworkQuestion? = null,
 )
 
 class NetworkRepository(
@@ -66,21 +80,75 @@ class NetworkRepository(
         path: String,
         username: String,
         password: String,
-    ) {
-        val url = buildServerUrl(protocol, host, port, path, username, password)
+    ): Result<Unit> = runCatching {
+        val cleanHost = SecurityValidators.normalizeAndValidateHost(host, protocol.scheme)
+        require(SecurityValidators.isValidPort(port)) { "Port must be between 1 and 65535." }
+        val cleanName = SecurityValidators.sanitizeControlChars(name, maxLen = 80).ifBlank { cleanHost }
+        val cleanPath = SecurityValidators.sanitizeControlChars(path, maxLen = 512)
+        val cleanUser = SecurityValidators.sanitizeControlChars(username, maxLen = 128)
+        val cleanPass = SecurityValidators.sanitizeControlChars(password, maxLen = 256)
+        val displayUrl = buildDisplayUrl(protocol, cleanHost, port, cleanPath)
+        val encryptedPass = if (cleanPass.isEmpty()) "" else CredentialCipher.encrypt(cleanPass)
         bookmarkDao.upsert(
             NetworkBookmarkEntity(
-                name = name.trim().ifBlank { host.trim() },
+                name = cleanName,
                 protocol = protocol.name,
-                host = host.trim(),
+                host = cleanHost,
                 port = port,
-                path = path.trim(),
-                username = username,
-                password = password,
-                fullUrl = url,
+                path = cleanPath,
+                username = cleanUser,
+                password = encryptedPass,
+                fullUrl = displayUrl,
                 lastConnectedAtMs = System.currentTimeMillis(),
             ),
         )
+    }
+
+    suspend fun migrateLegacyBookmarksIfNeeded() {
+        val rows = bookmarkDao.observeAll().first()
+        rows.forEach { bm ->
+            val needsPasswordEnc = bm.password.isNotEmpty() && !SecurityValidators.isEncryptedValue(bm.password)
+            val redactedUrl = SecurityValidators.redactUrlCredentials(bm.fullUrl)
+            val needsUrlRedact = redactedUrl != bm.fullUrl
+            if (needsPasswordEnc || needsUrlRedact) {
+                val updatedPass = if (needsPasswordEnc) {
+                    runCatching { CredentialCipher.encrypt(bm.password) }.getOrDefault("")
+                } else {
+                    bm.password
+                }
+                bookmarkDao.upsert(bm.copy(password = updatedPass, fullUrl = redactedUrl))
+            }
+        }
+    }
+
+    fun resolveBookmarkUrl(bookmark: NetworkBookmarkEntity): String {
+        val protocol = NetworkProtocol.entries.firstOrNull {
+            it.name.equals(bookmark.protocol, ignoreCase = true)
+        } ?: NetworkProtocol.fromScheme(Uri.parse(bookmark.fullUrl).scheme)
+        val decryptedPass = CredentialCipher.decrypt(bookmark.password)
+        return buildServerUrl(
+            protocol = protocol,
+            host = bookmark.host,
+            port = bookmark.port,
+            path = bookmark.path,
+            username = bookmark.username,
+            password = decryptedPass,
+        )
+    }
+
+    suspend fun browseBookmark(bookmark: NetworkBookmarkEntity) {
+        val resolved = runCatching { resolveBookmarkUrl(bookmark) }
+        resolved.onSuccess { realUrl ->
+            browseUri(
+                uri = realUrl,
+                title = bookmark.name,
+                displayUri = SecurityValidators.redactUrlCredentials(realUrl),
+            )
+        }.onFailure { err ->
+            _browserState.update {
+                it.copy(errorMessage = err.message ?: "Invalid server bookmark configuration.")
+            }
+        }
     }
 
     suspend fun deleteBookmark(id: Long) {
@@ -99,6 +167,7 @@ class NetworkRepository(
                 isBrowsing = false,
                 currentPathTitle = null,
                 currentUri = null,
+                currentDisplayUri = null,
                 directoryItems = emptyList(),
                 errorMessage = null,
             )
@@ -115,7 +184,17 @@ class NetworkRepository(
         }
     }
 
-    suspend fun browseUri(uri: String, title: String, pushHistory: Boolean = true) {
+    suspend fun browseUri(
+        uri: String,
+        title: String,
+        pushHistory: Boolean = true,
+        displayUri: String = SecurityValidators.redactUrlCredentials(uri),
+    ) {
+        val parsedScheme = runCatching { Uri.parse(uri).scheme }.getOrNull()
+        if (!SecurityValidators.isSafeMediaScheme(parsedScheme) || parsedScheme.isNullOrBlank()) {
+            _browserState.update { it.copy(errorMessage = "Unsupported network URL scheme.") }
+            return
+        }
         val smbV1 = settingsRepository.settings.first().smbForceV1
         ensureLibVlcAndBrowser(smbV1)
 
@@ -131,6 +210,7 @@ class NetworkRepository(
                 isBrowsing = true,
                 isDiscoveringLan = false,
                 currentUri = uri,
+                currentDisplayUri = displayUri,
                 currentPathTitle = title,
                 directoryItems = emptyList(),
                 errorMessage = null,
@@ -142,7 +222,12 @@ class NetworkRepository(
                 mediaBrowser?.browse(uri, MediaBrowser.Flag.Interact)
             }.onFailure { err ->
                 _browserState.update {
-                    it.copy(isBrowsing = false, errorMessage = err.message ?: "Unable to browse $uri")
+                    it.copy(
+                        isBrowsing = false,
+                        errorMessage = SecurityValidators.redactUrlCredentials(
+                            err.message ?: "Unable to browse $displayUri",
+                        ),
+                    )
                 }
             }
         }
@@ -157,6 +242,7 @@ class NetworkRepository(
             _browserState.update {
                 it.copy(
                     currentUri = null,
+                    currentDisplayUri = null,
                     currentPathTitle = null,
                     directoryItems = emptyList(),
                     isBrowsing = false,
@@ -177,6 +263,18 @@ class NetworkRepository(
     fun dismissAuth() {
         val pending = _browserState.value.pendingAuth ?: return
         _browserState.update { it.copy(pendingAuth = null) }
+        pending.dialog.dismiss()
+    }
+
+    fun answerQuestion(action: Int) {
+        val pending = _browserState.value.pendingQuestion ?: return
+        _browserState.update { it.copy(pendingQuestion = null) }
+        pending.dialog.postAction(action)
+    }
+
+    fun dismissQuestion() {
+        val pending = _browserState.value.pendingQuestion ?: return
+        _browserState.update { it.copy(pendingQuestion = null) }
         pending.dialog.dismiss()
     }
 
@@ -213,7 +311,8 @@ class NetworkRepository(
 
     private val dialogCallbacks = object : Dialog.Callbacks {
         override fun onDisplay(dialog: Dialog.ErrorMessage) {
-            _browserState.update { it.copy(errorMessage = "${dialog.title}: ${dialog.text}") }
+            val safeText = SecurityValidators.redactUrlCredentials(dialog.text.orEmpty())
+            _browserState.update { it.copy(errorMessage = "${dialog.title}: $safeText") }
         }
 
         override fun onDisplay(dialog: Dialog.LoginDialog) {
@@ -221,7 +320,9 @@ class NetworkRepository(
                 it.copy(
                     pendingAuth = PendingNetworkAuth(
                         title = dialog.title ?: "Authentication Required",
-                        message = dialog.text ?: "Enter credentials for share access",
+                        message = SecurityValidators.redactUrlCredentials(
+                            dialog.text ?: "Enter credentials for share access",
+                        ),
                         defaultUsername = dialog.defaultUsername.orEmpty(),
                         asksStore = dialog.asksStore(),
                         dialog = dialog,
@@ -231,14 +332,33 @@ class NetworkRepository(
         }
 
         override fun onDisplay(dialog: Dialog.QuestionDialog) {
-            // Auto-accept trusted host / certificate continuation for local LAN shares
-            dialog.postAction(1)
+            // Require explicit user confirmation for TLS certificates, SSH host keys, and prompts
+            val qType = dialog.getQuestionType()
+            _browserState.update {
+                it.copy(
+                    pendingQuestion = PendingNetworkQuestion(
+                        title = dialog.title ?: "Security Confirmation",
+                        message = SecurityValidators.redactUrlCredentials(
+                            dialog.text ?: "Confirm whether to trust and continue this connection.",
+                        ),
+                        cancelText = dialog.getCancelText()?.takeIf { t -> t.isNotBlank() } ?: "Cancel",
+                        action1Text = dialog.getAction1Text()?.takeIf { t -> t.isNotBlank() },
+                        action2Text = dialog.getAction2Text()?.takeIf { t -> t.isNotBlank() },
+                        isWarning = qType == Dialog.QuestionDialog.TYPE_WARNING ||
+                            qType == Dialog.QuestionDialog.TYPE_ERROR,
+                        dialog = dialog,
+                    ),
+                )
+            }
         }
 
         override fun onDisplay(dialog: Dialog.ProgressDialog) = Unit
         override fun onCanceled(dialog: Dialog) {
-            if (_browserState.value.pendingAuth?.dialog == dialog) {
-                _browserState.update { it.copy(pendingAuth = null) }
+            _browserState.update { st ->
+                st.copy(
+                    pendingAuth = if (st.pendingAuth?.dialog == dialog) null else st.pendingAuth,
+                    pendingQuestion = if (st.pendingQuestion?.dialog == dialog) null else st.pendingQuestion,
+                )
             }
         }
 
@@ -299,6 +419,20 @@ class NetworkRepository(
     }
 
     companion object {
+        fun buildDisplayUrl(
+            protocol: NetworkProtocol,
+            host: String,
+            port: Int?,
+            path: String,
+        ): String = buildServerUrl(
+            protocol = protocol,
+            host = host,
+            port = port,
+            path = path,
+            username = "",
+            password = "",
+        )
+
         fun buildServerUrl(
             protocol: NetworkProtocol,
             host: String,
@@ -307,13 +441,15 @@ class NetworkRepository(
             username: String,
             password: String,
         ): String {
-            val cleanHost = host.trim()
-                .removePrefix("${protocol.scheme}://")
-                .trimEnd('/')
-            val auth = if (username.isNotBlank()) {
-                val u = URLEncoder.encode(username, "UTF-8")
-                if (password.isNotBlank()) {
-                    val p = URLEncoder.encode(password, "UTF-8")
+            val cleanHost = SecurityValidators.normalizeAndValidateHost(host, protocol.scheme)
+            require(SecurityValidators.isValidPort(port)) { "Port must be between 1 and 65535." }
+            val cleanUser = SecurityValidators.sanitizeControlChars(username, maxLen = 128)
+            val cleanPass = SecurityValidators.sanitizeControlChars(password, maxLen = 256)
+            val cleanPath = SecurityValidators.sanitizeControlChars(path, maxLen = 512)
+            val auth = if (cleanUser.isNotBlank()) {
+                val u = URLEncoder.encode(cleanUser, "UTF-8")
+                if (cleanPass.isNotBlank()) {
+                    val p = URLEncoder.encode(cleanPass, "UTF-8")
                     "$u:$p@"
                 } else {
                     "$u@"
@@ -322,7 +458,7 @@ class NetworkRepository(
                 ""
             }
             val portPart = if (port != null && port != protocol.defaultPort) ":$port" else ""
-            val normalizedPath = path.trim().let { p ->
+            val normalizedPath = cleanPath.let { p ->
                 if (p.isEmpty()) "" else if (p.startsWith("/")) p else "/$p"
             }
             return "${protocol.scheme}://$auth$cleanHost$portPart$normalizedPath"

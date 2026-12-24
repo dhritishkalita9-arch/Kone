@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +39,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -53,6 +56,7 @@ import com.brutal.vlc.ui.theme.BrutalTheme
 import com.brutal.vlc.ui.theme.NeoButton
 import com.brutal.vlc.ui.theme.NeoCard
 import com.brutal.vlc.ui.theme.NeoChip
+import com.brutal.vlc.ui.theme.NeoIconButton
 import com.brutal.vlc.ui.theme.NeoSlider
 import com.brutal.vlc.ui.theme.NeoTextField
 import kotlin.math.roundToInt
@@ -66,6 +70,7 @@ fun SettingsScreen(
     val s = state.settings
     val context = LocalContext.current
     var apiKeyDraft by remember { mutableStateOf(s.openSubtitlesApiKey) }
+    var apiKeyVisible by remember { mutableStateOf(false) }
     var keySavedBanner by remember { mutableStateOf(false) }
     var activeIcon by remember { mutableStateOf(AppIconManager.currentVariant(context)) }
 
@@ -464,6 +469,21 @@ fun SettingsScreen(
                             },
                             placeholder = "Paste OpenSubtitles REST Api-Key",
                             textStyle = BrutalMonoStyles.Timestamp,
+                            visualTransformation = if (apiKeyVisible) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingContent = {
+                                NeoIconButton(
+                                    icon = if (apiKeyVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (apiKeyVisible) "Hide API key" else "Show API key",
+                                    onClick = { apiKeyVisible = !apiKeyVisible },
+                                    size = 28.dp,
+                                    iconSize = 15.dp,
+                                    shadowOffset = 2.dp,
+                                )
+                            },
                             modifier = Modifier.weight(1f),
                         )
                         NeoButton(

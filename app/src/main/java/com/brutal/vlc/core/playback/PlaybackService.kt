@@ -19,7 +19,9 @@ import androidx.core.app.ServiceCompat
 import androidx.media.MediaBrowserServiceCompat
 import androidx.media.session.MediaButtonReceiver
 import com.brutal.vlc.BrutalVlcApp
+import com.brutal.vlc.core.security.SecurityValidators
 import com.brutal.vlc.feature.player.PlayerActivity
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -123,9 +125,26 @@ class PlaybackService : MediaBrowserServiceCompat() {
 
         when (intent?.action) {
             ACTION_START_FOREGROUND -> {
-                currentTitle = intent.getStringExtra(EXTRA_TITLE) ?: currentTitle
-                currentUri = intent.getStringExtra(EXTRA_URI) ?: currentUri
-                currentFolder = intent.getStringExtra(EXTRA_FOLDER) ?: currentFolder
+                intent.getStringExtra(EXTRA_TITLE)?.let {
+                    currentTitle = SecurityValidators.sanitizeControlChars(
+                        SecurityValidators.redactUrlCredentials(it),
+                        maxLen = 256,
+                    ).ifBlank { currentTitle }
+                }
+                intent.getStringExtra(EXTRA_URI)?.let { raw ->
+                    val parsed = runCatching { Uri.parse(raw) }.getOrNull()
+                    val isSafe = parsed != null &&
+                        SecurityValidators.isSafeMediaScheme(parsed.scheme) &&
+                        !(parsed.scheme.equals("content", ignoreCase = true) &&
+                            parsed.authority.equals("$packageName.provider", ignoreCase = true)) &&
+                        !isPrivateFileUri(parsed)
+                    if (isSafe) {
+                        currentUri = raw
+                    }
+                }
+                intent.getStringExtra(EXTRA_FOLDER)?.let {
+                    currentFolder = SecurityValidators.sanitizeControlChars(it, maxLen = 1024)
+                }
                 requestAudioFocus()
                 postForegroundNotification(engine.state.value)
             }
@@ -136,6 +155,18 @@ class PlaybackService : MediaBrowserServiceCompat() {
         }
 
         return START_STICKY
+    }
+
+    private fun isPrivateFileUri(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "file" && scheme != null) return false
+        val canonical = runCatching { File(uri.path ?: return true).canonicalPath }.getOrNull() ?: return true
+        val privateDirs = listOfNotNull(
+            runCatching { filesDir.canonicalPath }.getOrNull(),
+            runCatching { cacheDir.canonicalPath }.getOrNull(),
+            runCatching { dataDir.canonicalPath }.getOrNull(),
+        )
+        return SecurityValidators.isPrivateAppPath(canonical, packageName, privateDirs)
     }
 
     private fun stopPlaybackService() {

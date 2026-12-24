@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -514,6 +515,7 @@ fun NeoTextField(
     leadingIcon: ImageVector? = null,
     trailingContent: (@Composable () -> Unit)? = null,
     textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
     val colors = BrutalTheme.colors
     Box(
@@ -558,6 +560,7 @@ fun NeoTextField(
                     onValueChange = onValueChange,
                     singleLine = singleLine,
                     textStyle = textStyle.copy(color = colors.ink),
+                    visualTransformation = visualTransformation,
                     cursorBrush = SolidColor(colors.accentPink),
                     modifier = Modifier.fillMaxWidth(),
                 )

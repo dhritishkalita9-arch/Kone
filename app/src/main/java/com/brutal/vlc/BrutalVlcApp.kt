@@ -23,6 +23,8 @@ class BrutalVlcApp : Application() {
         createPlaybackNotificationChannel()
 
         appIoScope.launch {
+            runCatching { container.settingsRepository.migrateLegacySecretsIfNeeded() }
+            runCatching { container.networkRepository.migrateLegacyBookmarksIfNeeded() }
             container.settingsRepository.settings.collect { settings ->
                 container.soundEngine.isEnabled = settings.uiSoundsEnabled
             }

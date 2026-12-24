@@ -19,6 +19,7 @@ data class NetworkUiState(
     val bookmarks: List<NetworkBookmarkEntity> = emptyList(),
     val browser: NetworkBrowserState = NetworkBrowserState(),
     val showAddServerDialog: Boolean = false,
+    val formError: String? = null,
 )
 
 class NetworkViewModel(
@@ -27,18 +28,21 @@ class NetworkViewModel(
 
     private val streamInput = MutableStateFlow("")
     private val showAddDialog = MutableStateFlow(false)
+    private val formError = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<NetworkUiState> = combine(
         streamInput,
         networkRepository.observeBookmarks(),
         networkRepository.browserState,
         showAddDialog,
-    ) { url, bookmarks, browser, addDialog ->
+        formError,
+    ) { url, bookmarks, browser, addDialog, err ->
         NetworkUiState(
             streamUrlInput = url,
             bookmarks = bookmarks,
             browser = browser,
             showAddServerDialog = addDialog,
+            formError = err,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -51,6 +55,7 @@ class NetworkViewModel(
     }
 
     fun setAddServerDialogVisible(visible: Boolean) {
+        formError.value = null
         showAddDialog.value = visible
     }
 
@@ -63,6 +68,12 @@ class NetworkViewModel(
     fun browse(uri: String, title: String) {
         viewModelScope.launch {
             networkRepository.browseUri(uri, title)
+        }
+    }
+
+    fun browseBookmark(bookmark: NetworkBookmarkEntity) {
+        viewModelScope.launch {
+            networkRepository.browseBookmark(bookmark)
         }
     }
 
@@ -82,8 +93,13 @@ class NetworkViewModel(
         password: String,
     ) {
         viewModelScope.launch {
-            networkRepository.saveBookmark(name, protocol, host, port, path, username, password)
-            showAddDialog.value = false
+            val result = networkRepository.saveBookmark(name, protocol, host, port, path, username, password)
+            result.onSuccess {
+                formError.value = null
+                showAddDialog.value = false
+            }.onFailure { err ->
+                formError.value = err.message ?: "Invalid server details."
+            }
         }
     }
 
@@ -99,6 +115,14 @@ class NetworkViewModel(
 
     fun dismissAuth() {
         networkRepository.dismissAuth()
+    }
+
+    fun answerQuestion(action: Int) {
+        networkRepository.answerQuestion(action)
+    }
+
+    fun dismissQuestion() {
+        networkRepository.dismissQuestion()
     }
 
     class Factory(

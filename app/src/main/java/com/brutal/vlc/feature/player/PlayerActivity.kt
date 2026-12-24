@@ -33,8 +33,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.brutal.vlc.BrutalVlcApp
+import com.brutal.vlc.core.security.SecurityValidators
 import com.brutal.vlc.core.ui.applyDisplayRefreshRate
 import com.brutal.vlc.ui.theme.BrutalVlcTheme
+import java.io.File
 
 class PlayerActivity : ComponentActivity() {
 
@@ -337,14 +339,22 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun handlePlaybackIntent(intent: Intent?, ignoreExplicitStart: Boolean) {
-        val targetUri = resolveTargetUri(intent) ?: return
-        val title = intent?.getStringExtra(EXTRA_TITLE)
+        val rawUri = resolveTargetUri(intent) ?: return
+        val targetUri = sanitizePlaybackUri(rawUri) ?: return
+        val rawTitle = intent?.getStringExtra(EXTRA_TITLE)
             ?: targetUri.lastPathSegment
             ?: "Video Stream"
-        val folderPath = intent?.getStringExtra(EXTRA_FOLDER_PATH) ?: ""
-        val startPosMs = intent?.getLongExtra(EXTRA_START_POSITION_MS, 0L) ?: 0L
+        val title = SecurityValidators.sanitizeControlChars(
+            SecurityValidators.redactUrlCredentials(rawTitle),
+            maxLen = 256,
+        ).ifBlank { "Video Stream" }
+        val folderPath = SecurityValidators.sanitizeControlChars(
+            intent?.getStringExtra(EXTRA_FOLDER_PATH).orEmpty(),
+            maxLen = 1024,
+        )
+        val startPosMs = (intent?.getLongExtra(EXTRA_START_POSITION_MS, 0L) ?: 0L).coerceAtLeast(0L)
         val audioOnly = intent?.getBooleanExtra(EXTRA_AUDIO_ONLY, false) ?: false
-        val openSheet = intent?.getStringExtra(EXTRA_OPEN_SHEET)
+        val openSheet = SecurityValidators.sanitizeOpenSheet(intent?.getStringExtra(EXTRA_OPEN_SHEET))
 
         viewModel.startPlayback(
             uri = targetUri,
@@ -355,6 +365,27 @@ class PlayerActivity : ComponentActivity() {
             openSheet = openSheet,
             ignoreExplicitStart = ignoreExplicitStart,
         )
+    }
+
+    private fun sanitizePlaybackUri(uri: Uri): Uri? {
+        val scheme = uri.scheme?.lowercase()
+        if (!SecurityValidators.isSafeMediaScheme(scheme)) return null
+        if (scheme == "content" && uri.authority.equals("$packageName.provider", ignoreCase = true)) {
+            return null
+        }
+        if (scheme == "file" || scheme == null) {
+            val rawPath = uri.path ?: return null
+            val canonical = runCatching { File(rawPath).canonicalPath }.getOrNull() ?: return null
+            val privateDirs = listOfNotNull(
+                runCatching { filesDir.canonicalPath }.getOrNull(),
+                runCatching { cacheDir.canonicalPath }.getOrNull(),
+                runCatching { dataDir.canonicalPath }.getOrNull(),
+            )
+            if (SecurityValidators.isPrivateAppPath(canonical, packageName, privateDirs)) {
+                return null
+            }
+        }
+        return uri
     }
 
     private fun resolveTargetUri(intent: Intent?): Uri? {

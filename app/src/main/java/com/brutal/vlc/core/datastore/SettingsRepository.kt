@@ -12,7 +12,10 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.brutal.vlc.core.model.DecoderMode
 import com.brutal.vlc.core.model.DoubleTapMode
 import com.brutal.vlc.core.model.LibrarySortMode
+import com.brutal.vlc.core.security.CredentialCipher
+import com.brutal.vlc.core.security.SecurityValidators
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "brutal_vlc_settings")
@@ -96,7 +99,7 @@ class SettingsRepository(private val context: Context) {
             autoPlayNextInFolder = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
             smbForceV1 = prefs[Keys.SMB_FORCE_V1] ?: false,
             networkCachingMs = prefs[Keys.NETWORK_CACHING_MS] ?: 1500,
-            openSubtitlesApiKey = prefs[Keys.OPENSUB_API_KEY] ?: "",
+            openSubtitlesApiKey = CredentialCipher.decrypt(prefs[Keys.OPENSUB_API_KEY] ?: ""),
             librarySortMode = LibrarySortMode.entries.firstOrNull {
                 it.name == prefs[Keys.LIBRARY_SORT]
             } ?: LibrarySortMode.NAME_ASC,
@@ -174,7 +177,17 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun setOpenSubtitlesApiKey(apiKey: String) {
-        context.settingsDataStore.edit { it[Keys.OPENSUB_API_KEY] = apiKey.trim() }
+        val cleaned = SecurityValidators.sanitizeControlChars(apiKey, maxLen = 256)
+        val stored = if (cleaned.isEmpty()) "" else CredentialCipher.encrypt(cleaned)
+        context.settingsDataStore.edit { it[Keys.OPENSUB_API_KEY] = stored }
+    }
+
+    suspend fun migrateLegacySecretsIfNeeded() {
+        val raw = context.settingsDataStore.data.first()[Keys.OPENSUB_API_KEY].orEmpty()
+        if (raw.isNotEmpty() && !SecurityValidators.isEncryptedValue(raw)) {
+            val encrypted = CredentialCipher.encrypt(raw.trim())
+            context.settingsDataStore.edit { it[Keys.OPENSUB_API_KEY] = encrypted }
+        }
     }
 
     suspend fun setLibrarySortMode(mode: LibrarySortMode) {
